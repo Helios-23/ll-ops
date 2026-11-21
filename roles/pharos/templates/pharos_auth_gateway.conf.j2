@@ -4,6 +4,8 @@
 {% include 'pharos_auth_gateway_upstream.conf.j2' %}
         proxy_set_header Cookie "{% for index in range(1, 11) %}$pharos_auth_cookie_{{ index }}{% endfor %}";
         proxy_set_header Accept-Encoding "";
+        proxy_intercept_errors on;
+        error_page 400 = @proof_sign_in_retry;
         sub_filter_once off;
         sub_filter '"/resources/' '"{{ pharos_auth_gateway_prefix }}/resources/';
         sub_filter '"/realms/{{ pharos_auth_gateway_realm }}/' '"{{ pharos_auth_gateway_prefix }}/realms/{{ pharos_auth_gateway_realm }}/';
@@ -20,6 +22,13 @@
         add_header X-Content-Type-Options "nosniff" always;
     }
 
+    # An invalid or expired browser flow must return to Proof instead of the realm home.
+    location @proof_sign_in_retry {
+        add_header Cache-Control "no-store" always;
+        add_header Referrer-Policy "no-referrer" always;
+        return 303 "/proof_spa/?sign-in=retry#reviewer-setup";
+    }
+
     location {{ pharos_auth_gateway_prefix }}/ { return 404; }
 
     # Keep identity resources inside this app's gateway namespace.
@@ -33,6 +42,10 @@
 {% for path in ['/proof_spa/sign-in', '/proof_spa/__pharos/keycloak/login', '/proof_spa/__pharos/keycloak/callback'] %}
     location = {{ path }} {
         proxy_pass http://pharos_app{% if path.endswith('/callback') %}{{ path }}{% else %}/proof_spa/__pharos/keycloak/login{% endif %};
+{% if path.endswith('/callback') %}
+        proxy_intercept_errors on;
+        error_page 400 = @proof_sign_in_retry;
+{% endif %}
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
