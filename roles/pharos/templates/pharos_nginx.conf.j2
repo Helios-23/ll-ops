@@ -5,6 +5,15 @@ upstream pharos_app {
     server {{ pharos_service_host }}:{{ pharos_service_port }};
 {% endif %}
 }
+# Emit fallbacks only when an app does not provide the corresponding policy.
+map $upstream_http_referrer_policy $pharos_referrer_fallback {
+    ""      "strict-origin-when-cross-origin";
+    default "";
+}
+map $upstream_http_content_security_policy $pharos_csp_fallback {
+    ""      "object-src 'none'; base-uri 'self'";
+    default "";
+}
 {% if pharos_auth_gateway_enabled %}
 {% include 'pharos_auth_gateway_maps.conf.j2' %}
 {% endif %}
@@ -33,6 +42,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/{{ domain.name }}/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers off;
+    add_header Strict-Transport-Security "max-age=86400" always;
 
     access_log {{ pharos_access_log }};
     error_log {{ pharos_error_log }};
@@ -76,6 +86,11 @@ server {
 {% endif %}
 
     location / {
+        # nginx does not inherit add_header when this location sets its own headers.
+        proxy_hide_header Strict-Transport-Security;
+        add_header Strict-Transport-Security "max-age=86400" always;
+        add_header Referrer-Policy $pharos_referrer_fallback always;
+        add_header Content-Security-Policy $pharos_csp_fallback always;
         proxy_pass http://pharos_app;
         proxy_http_version 1.1;
         proxy_set_header Host $host;

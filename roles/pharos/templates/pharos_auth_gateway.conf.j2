@@ -17,6 +17,8 @@
 {% endif %}
         client_max_body_size 64k;
         access_log off;
+        proxy_hide_header Strict-Transport-Security;
+        add_header Strict-Transport-Security "max-age=86400" always;
         add_header Cache-Control "no-store" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header X-Content-Type-Options "nosniff" always;
@@ -24,6 +26,7 @@
 
     # An invalid or expired browser flow must return to Proof instead of the realm home.
     location @proof_sign_in_retry {
+        add_header Strict-Transport-Security "max-age=86400" always;
         add_header Cache-Control "no-store" always;
         add_header Referrer-Policy "no-referrer" always;
         return 303 "/proof_spa/?sign-in=retry#reviewer-setup";
@@ -36,6 +39,7 @@
         rewrite ^{{ pharos_auth_gateway_prefix }}/(.*)$ /$1 break;
 {% include 'pharos_auth_gateway_upstream.conf.j2' %}
         proxy_set_header Cookie "";
+        proxy_hide_header Strict-Transport-Security;
         limit_except GET HEAD { deny all; }
     }
 
@@ -55,6 +59,8 @@
         proxy_set_header X-Forwarded-Port $server_port;
         proxy_redirect {{ pharos_auth_gateway_issuer }}/ {{ pharos_auth_gateway_origin }}{{ pharos_auth_gateway_prefix }}/;
         access_log off;
+        proxy_hide_header Strict-Transport-Security;
+        add_header Strict-Transport-Security "max-age=86400" always;
         add_header Cache-Control "no-store" always;
         add_header Referrer-Policy "no-referrer" always;
     }

@@ -54,7 +54,7 @@ Deploying `proof_spa` provisions the external control directory, external eviden
 
 Use [PHAROS_QA_SERVICES.md](PHAROS_QA_SERVICES.md) to stage the pinned local image/signature inputs, preview the plan and explicitly apply the service-only stack. `pharos_services.yml` requires at least 3 GiB free root-disk space and 3.8 GiB total RAM before creating service files. It never deletes logs, backups, rollback packages or app data to make room. Disk enlargement requires a separate reviewed infrastructure action.
 
-ClamAV binds only `127.0.0.1:3310`; the dedicated Pharos PostgreSQL instance binds only `127.0.0.1:55432`. Persistent data and credentials are separate from Keycloak and from installed Pharos app roots. PostgreSQL bootstrap credentials are operator-only. App roles, per-app databases, data retention/transfer and selection of the configured backend require their own explicit cutover; preparing a container does not change the live app backend.
+ClamAV binds only `127.0.0.1:3310`; the dedicated Pharos PostgreSQL instance binds only `127.0.0.1:55432`. Persistent data and credentials are separate from Keycloak and from installed Pharos app roots. PostgreSQL bootstrap credentials are operator-only. App roles, per-app databases, data retention/transfer and selection of the configured backend require their own explicit cutover; preparing a container does not change the live app backend. The [QA PostgreSQL TLS cutover](PHAROS_QA_SERVICES.md#tls-13-on-the-existing-qa-listener) documents the verified TLS 1.3 client settings, certificate custody, and configuration rollback.
 
 ### 1. Bootstrap a workstation
 
@@ -167,6 +167,10 @@ apb setup_pharos.yml -l web0 -t certbot_tls
 apb setup_pharos.yml -l web0 -t pharos
 apb setup_pharos.yml -l web0 -t pharos_nginx
 ```
+
+The Pharos HTTPS edge emits HSTS with an initial 24-hour `max-age`, including HTTPS redirects and auth gateway responses. It does not opt into subdomain coverage or preloading. Proxied apps retain explicit CSP and Referrer-Policy headers; absent policies receive `object-src 'none'; base-uri 'self'` and `strict-origin-when-cross-origin`. The fallback is not a substitute for an app-specific script, resource, and framing policy, and the edge does not alter application session cookies.
+
+Before an approved edge rollout, validate the rendered nginx configuration. After reload, verify HSTS on the HTTPS base URL and destination, fallback headers on an app that does not set them, unchanged policies on an app that does, and the Proof sign-in redirect. These defaults use header lookups only; they do not add an upstream request or read response bodies.
 
 Verification:
 
@@ -460,6 +464,8 @@ Proof reviewer login uses OIDC. The identity provider sends account-setup invita
 Proof deployment assigns the existing central basic client scope, including its signed auth_time ID-token mapper, to the Pharos client. A verified authentication timestamp is required for passkey enrollment, recovery and revocation; token issuance time is not a substitute. Account confirmation uses standard OIDC prompt=login and max_age=0. Missing or disabled timestamp mapping blocks activation rather than weakening recent-authentication checks. QA Proof credentials use its dedicated configured PostgreSQL database; existing Proof project files, reports, operator credentials and signing history remain outside the deployable app bundle.
 
 ### Proof sign-in presentation
+
+Proof returns to the hosted password form after idle or manual sign-out. A fresh form clears any email supplied by the identity provider without modifying the browser password manager. A form left open for four minutes starts a new authorization when the reviewer returns or tries to use it, before any stale form can submit credentials. This does not extend the server authorization lifetime, and password reset and account-setup flows keep their own deadlines. Check the theme with `node bin/check_proof_login_theme.mjs` before rollout.
 
 Proof account-setup invitations use a twenty-four-hour signed action link and retain email verification, profile completion and password setup. The pharos-proof email theme provides the Proof invitation subject and HTML/plain-text messages. Select it as the realm email theme and set the SMTP sender display name to Pharos Proof Reviewer access, retaining pharos_noreply@llight.io as the sender address. Email themes and SMTP sender names apply to every client in a realm. Confirm the intended branding for every service sharing that realm before selecting the theme; client login-theme selection does not isolate email branding. Existing invitation links retain their original expiry; issue a fresh invitation to use the updated lifetime.
 
