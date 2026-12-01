@@ -168,9 +168,9 @@ apb setup_pharos.yml -l web0 -t pharos
 apb setup_pharos.yml -l web0 -t pharos_nginx
 ```
 
-The Pharos HTTPS edge emits HSTS with an initial 24-hour `max-age`, including HTTPS redirects and auth gateway responses. It does not opt into subdomain coverage or preloading. Proxied apps retain explicit CSP and Referrer-Policy headers; absent policies receive `object-src 'none'; base-uri 'self'` and `strict-origin-when-cross-origin`. The fallback is not a substitute for an app-specific script, resource, and framing policy, and the edge does not alter application session cookies.
+The Pharos HTTPS edge emits HSTS with an initial 24-hour `max-age`, including HTTPS redirects and auth gateway responses. Proxied apps retain explicit CSP and Referrer-Policy headers. When an app omits either header, the edge adds `object-src 'none'; base-uri 'self'` or `strict-origin-when-cross-origin` respectively. On the Pharos host, documentation responses under `/dev_docs/` also receive an enforced CSP `frame-ancestors 'self'` alongside the upstream or fallback policy.
 
-Before an approved edge rollout, validate the rendered nginx configuration. After reload, verify HSTS on the HTTPS base URL and destination, fallback headers on an app that does not set them, unchanged policies on an app that does, and the Proof sign-in redirect. These defaults use header lookups only; they do not add an upstream request or read response bodies.
+Before an approved edge rollout, validate the rendered nginx configuration. After reload, verify HSTS on the HTTPS base URL and destination, the enforced framing directive on the documentation page, fallback headers on an app that omits them, upstream policies on an app that supplies them, and the Proof sign-in redirect.
 
 Verification:
 
