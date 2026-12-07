@@ -21,8 +21,6 @@ pharos_access_builtin_client_policy:
     directAccessGrantsEnabled: false
   broker:
     standardFlowEnabled: false
-  realm-management:
-    standardFlowEnabled: false
 pharos_access_settings: {}
 pharos_access_runtime_conf: /etc/pharos-access/runtime.conf
 pharos_access_database_env_file: ""
