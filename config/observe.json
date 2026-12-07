@@ -1,0 +1,30 @@
+{
+  "inventory": "inventory/logicallight",
+  "host_group": "prod_web",
+  "terraform_state": "tf/terraform.tfstate",
+  "ssh_user": "devops",
+  "ssh_identity": "~/.ssh/devops.llight.io",
+  "services": {
+    "web0": ["pharos.service", "nginx.service", "keycloak.service"]
+  },
+  "service_intervals_seconds": {
+    "web0": {"nginx.service": 15, "pharos.service": 15}
+  },
+  "web_probes": {
+    "web0": {
+      "nginx_host": "pharos.llight.io",
+      "nginx_tls_redirect": "/dev_docs/",
+      "pharos_socket": "/run/pharos/pharos.sock",
+      "pharos_user": "pharos"
+    }
+  },
+  "containers": {
+    "web0": {
+      "pharos-postgresql-database-1": {"name": "Pharos PostgreSQL", "probe": "PostgreSQL connection readiness"},
+      "keycloak-database-1": {"name": "Keycloak PostgreSQL", "probe": "PostgreSQL connection readiness"},
+      "keycloak-keycloak-1": {"name": "keycloak", "probe": "Keycloak application readiness"},
+      "pharos-clamav-clamav-1": {"name": "ClamAV", "probe": "ClamAV container health check", "freshclam_log": true}
+    }
+  },
+  "spaceship_credentials": "tf/spaceship.auto.tfvars.json"
+}

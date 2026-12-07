@@ -39,6 +39,7 @@ server {
 }
 
 {% for domain in domain_list %}
+{% set pharos_hsts = "max-age=31536000" if domain.name == pharos_domain else "max-age=86400" %}
 server {
     listen 443 ssl http2;
     server_name {{ domain.name }};
@@ -47,7 +48,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/{{ domain.name }}/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers off;
-    add_header Strict-Transport-Security "max-age=86400" always;
+    add_header Strict-Transport-Security "{{ pharos_hsts }}" always;
 
     access_log {{ pharos_access_log }};
     error_log {{ pharos_error_log }};
@@ -93,7 +94,7 @@ server {
     location / {
         # nginx does not inherit add_header when this location sets its own headers.
         proxy_hide_header Strict-Transport-Security;
-        add_header Strict-Transport-Security "max-age=86400" always;
+        add_header Strict-Transport-Security "{{ pharos_hsts }}" always;
         add_header Referrer-Policy $pharos_referrer_fallback always;
         add_header Content-Security-Policy $pharos_csp_fallback always;
 {% if domain.name == pharos_domain %}
@@ -110,6 +111,22 @@ server {
         proxy_read_timeout 600s;
         proxy_connect_timeout 600s;
         proxy_send_timeout 600s;
+{% if pharos_proof_startup_compression | default(false) and domain.name == pharos_domain %}
+
+        # These authenticated reads serve saved records and evidence.
+        location ~ "^/proof_spa/__review/(?:(?:project-runs|project-documents|finding-reviews)/[a-f0-9]{64}|project-finding-packets/[a-f0-9]{64}/[a-f0-9]{64}(?:,[a-f0-9]{64}){0,3}|reports/[a-f0-9]{64}/(?:report[.]json|dependency-warnings[.]json))$" {
+            proxy_pass http://pharos_app;
+            gzip on;
+            gzip_types application/json;
+            gzip_min_length 1024;
+            gzip_comp_level 4;
+            gzip_proxied no-store;
+            gzip_vary on;
+            if ($request_method != GET) {
+                gzip off;
+            }
+        }
+{% endif %}
     }
 }
 {% endfor %}

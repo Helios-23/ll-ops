@@ -168,7 +168,7 @@ apb setup_pharos.yml -l web0 -t pharos
 apb setup_pharos.yml -l web0 -t pharos_nginx
 ```
 
-The Pharos HTTPS edge emits HSTS with an initial 24-hour `max-age`, including HTTPS redirects and auth gateway responses. Proxied apps retain explicit CSP and Referrer-Policy headers. When an app omits either header, the edge adds `object-src 'none'; base-uri 'self'` or `strict-origin-when-cross-origin` respectively. On the Pharos host, documentation responses under `/dev_docs/` also receive an enforced CSP `frame-ancestors 'self'` alongside the upstream or fallback policy.
+The configured Pharos hostname emits HSTS with a one-year `max-age` of 31536000 seconds on HTTPS redirects, app responses, errors and auth gateway responses. Other hostnames served by the same edge use a 24-hour policy. Proxied apps retain explicit CSP and Referrer-Policy headers. When an app omits either header, the edge adds `object-src 'none'; base-uri 'self'` or `strict-origin-when-cross-origin` respectively. On the Pharos host, documentation responses under `/dev_docs/` also receive an enforced CSP `frame-ancestors 'self'` alongside the upstream or fallback policy.
 
 Before an approved edge rollout, validate the rendered nginx configuration. After reload, verify HSTS on the HTTPS base URL and destination, the enforced framing directive on the documentation page, fallback headers on an app that omits them, upstream policies on an app that supplies them, and the Proof sign-in redirect.
 
@@ -324,6 +324,10 @@ Runtime and app deployment stop existing Pharos services before migrations or pr
 
 Runtime deployment validates required configuration before stopping services. Debian registers the four package-owned app.conf files as conffiles and retains operator configuration during upgrades. External app staging preserves existing db_* settings before migration so each app keeps its configured backend, namespace and database location. New app defaults remain available for keys without an existing override. Database settings are handled privately and are never logged. A package or app update must not redirect an existing app into another app database.
 
+
+## Proof QA startup responses
+
+Set `pharos_proof_startup_compression=true` when deploying the Pharos Nginx site on QA. It compresses JSON GET responses for saved project history, project documents, Findings evidence packets and review history. The routes inherit the site's normal upstream, authorization headers and cache policy. Validate the rendered Nginx configuration before reload, then verify `Content-Encoding: gzip` on authorized reads. Keep the option enabled when reapplying the QA site.
 
 ## Dedicated QA Keycloak service
 
@@ -496,3 +500,50 @@ Validate the app entry flow locally. Validate the rendered gateway with nginx -t
 ### Browser session lifetime
 
 Proof sessions use a sliding fifteen-minute inactivity deadline and no fixed total lifetime. Actual browser interaction renews the session; background polling and status reads do not. The server validates the live cookie, exact Origin and CSRF token before renewal, and serializes renewal with logout across runtime processes. Provider access-token expiry is independent of this application inactivity deadline. Account and required group membership are rechecked through the bounded thirty-second admission cache. Passkey enrollment, recovery and revocation retain their separate five-minute recent-authentication requirement. Sign in again after this runtime policy update to establish a renewable session.
+
+### Connect Pharos Observe to the ops inventory
+
+The Observe collector reads Ansible inventory and publishes topology and observations to a loopback Observe instance. Open **Data sources** in Observe for the collector command. For interactive setup, use `--configure` with a destination profile. It previews the hosts and checks the Observe connection, SSH access, and optional DNS credentials. It saves the profile and starts recurring collection after confirmation. Use `--preflight` to run the same checks without importing or collecting. Paths in the profile are relative to the selected checkout unless absolute or prefixed with `~`. Use the app's private operator access file.
+
+```sh
+python3 bin/observe_sync.py --configure ./observe.local.json \
+  --url http://localhost:8789/observe/ --credentials-file /path/to/operator-access.txt
+```
+
+Reuse a saved profile with `--profile ./observe.local.json --interval 300`. Use `--ops-dir` to discover a different checkout. Select an inventory with `--inventory` and `--host-group` when discovery finds several choices. `--ssh-user` and `--ssh-identity` override inventory SSH settings when needed. The collector uses the configured SSH host trust and reports a host key error separately from account or network errors.
+
+Ansible inventory works by itself. For multiple networks or to show provider instance names, pass `--topology /path/to/topology.json` or declare an `observe_networks` Terraform output with the same array. Each network has a provider key, a name, and a map of Ansible host aliases to instance names. Assign each selected host to one primary network. An empty instance name uses the inventory alias. The provider key can identify any cloud or virtual network stack.
+
+```json
+[
+  {"provider": "aws", "name": "application-vpc", "hosts": {"api0": "api-production"}},
+  {"provider": "azure", "name": "worker-vnet", "hosts": {"worker0": "worker-production"}},
+  {"provider": "incus", "name": "lab-bridge", "hosts": {"lab0": "lab-instance"}}
+]
+```
+
+Keep credential values in their original files. Set `--dns-domain` and `--spaceship-credentials` only when enabling DNS and mail checks. **Data sources** shows results for inventory, host metrics, logs, DNS, and independently scheduled services, along with the last success and next poll.
+
+Observe uses the configured Nginx HTTPS host and path as its default website target. To choose other targets, pass `--https-site URL` once per site during setup. Use `--https-only` for website monitoring without SSH inventory. A profile can set `https_sites` to an array of objects with `url`, `interval` seconds (default 30), `timeout` seconds (default 10), and an optional `ca_file` for private PKI. Use `--https-ca-file` for a shared local CA certificate. Use a path that returns HTTP 2xx after any same-origin HTTPS redirects. `https_sites: []` disables site checks for that collector. Open **Alerts** to change thresholds, required consecutive checks, or whether a rule is enabled.
+
+The recurring setup defaults to a five-minute refresh. Set `service_intervals_seconds` in the profile to give individual services their own schedule. Keys are inventory host names, with systemd units such as `nginx.service` and configured Docker names such as `container:pharos-postgresql-database-1` inside each host. Set intervals as whole seconds from 15 to 86400 for up to 16 independent services. The default profile samples Nginx and Pharos on `web0` every 15 seconds. Restart the collector after editing the profile. A command with `--profile` and without `--interval` collects one complete snapshot.
+
+The selected SSH account needs read access to Linux host counters and the configured unit journals. The client uses the existing pinned SSH host key. It reads kernel counters, systemd status and selected lifecycle journal messages. The Terraform view uses resource names, network interfaces, subnet and address relationships, firewall applicability and configured DNS expectations.
+
+VMs matched by public IP to a Compute Engine interface in Terraform state display the GCP instance name followed by the Ansible inventory hostname in parentheses. Apply polling and logging profile settings using the inventory hostname.
+
+In Observe, **GCP** contains the Terraform VPC. Under the VPC, **VPC Networking** groups Terraform firewall rules, subnets, reserved addresses, and SSH inventory, and **VM** groups monitored hosts connected to that VPC. Each host lists Docker containers and systemd units separately. Firewall details come from the saved Terraform state, including allowed or denied protocols and ports, ranges, and targets.
+
+**Installed SSH keys** lists entries from the collector account’s readable `~/.ssh/authorized_keys` on each monitored host. The host matches successful public-key authentications to installed keys using the latest 2,500 records from its readable SSH journal over the past 30 days. Creation dates come from provisioning records in a private `~/.ssh/observe_key_creation_dates.json` file owned by that account. Store a JSON object keyed by OpenSSH SHA256 fingerprint, with each value set to the key’s generation date in UTC (YYYY-MM-DD). Use file mode `0600`. Collection sends only the key algorithm and dates from the host. A dash indicates that the corresponding record was unavailable.
+
+Set `observe_region` on an inventory host or map the inventory hostname to its region in the profile’s `host_regions` object. For GCP instances matched to Terraform state, Observe can derive the region from the instance zone automatically.
+
+A credential with `dnsrecords:read` lets the collector read the Spaceship zone. DNS appears alongside the Terraform network. Open a server and follow its related DNS links, or open a DNS name and follow the link back to the server. The Mail DNS panel reports MX routing and the presence of SPF, DKIM and DMARC records. Use a mail delivery check separately to verify actual delivery. [Spaceship API reference](https://docs.spaceship.dev/#tag/DNS-records)
+
+The collector inventories running and failed systemd units and reads Docker container state, health checks and resource stats through the existing SSH account. The configured container names keep important services visible during outages. The profile links `keycloak` to its application readiness check and tracks Pharos PostgreSQL and Keycloak PostgreSQL separately through their respective connection readiness checks. Docker access uses non-interactive read commands. Service panels show the source of each status and metrics the service reports. The Nginx monitor checks its HTTP and certificate-validated HTTPS redirects directly on the edge listeners. The Pharos monitor checks health and readiness on the runtime Unix socket as the Pharos service account. Both use their own systemd CPU and memory counters. Their panels and dashboard cards show the measured response timings.
+
+A failed poll records an unknown status on the affected source with the poll time. Source records are updated by stable identity so refreshes preserve earlier observations. In Observe, open a server and select **Dashboards** to create a personal view. Open a saved dashboard and select **Edit dashboard** to rename it or add and remove that server's service cards.
+
+The host collection cycle discovers readable log files under `/var/log`. It collects the standard directory, exact file, or `<service>.log` for each systemd service. Services without a standard file use their exact unit’s application journal. The collector reads stdout and stderr with `docker logs` for each discovered container. **Data sources** reports inaccessible journal and Docker sources. The collector uses the existing SSH account and needs read access to the selected files, journal, and Docker streams. In a service's **Logs** view, **Browse host logs** lists files you can attach when the service logs elsewhere. Add absolute directories to the profile's optional `log_roots` map by inventory host to include other log directories. Files must be regular and readable. Collection uses bounded recent reads, and replayed entries retain their original record.
+
+Nginx sampling includes a trailing-minute request count from readable, timestamped access logs in `/var/log/nginx`. The collector sends only the count for this metric. A container profile with `freshclam_log: true` adds the ClamAV audit log to the container’s **Logs** view under **FreshClam**. The scanner’s FreshClam configuration checks signatures 12 times a day.

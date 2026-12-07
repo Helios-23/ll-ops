@@ -16,6 +16,7 @@ pharos_service_host: "127.0.0.1"
 pharos_service_port: 7323
 pharos_access_log: "/var/log/nginx/pharos.access.log"
 pharos_error_log: "/var/log/nginx/pharos.error.log"
+pharos_proof_startup_compression: false
 pharos_certbot_email: "{{ admin_email | default('helios23@gmail.com') }}"
 pharos_auth_gateway_enabled: false
 pharos_auth_gateway_host: "{{ pharos_domain }}"
