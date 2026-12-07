@@ -127,6 +127,14 @@
     argv: [docker, compose, --project-name, keycloak, --file, "{{ keycloak_directory }}/compose.yml", config, --quiet]
   changed_when: false
 
+- name: Create the persistent password policy data directory
+  ansible.builtin.file:
+    path: "{{ keycloak_directory }}/pharos-password-blacklists"
+    state: directory
+    owner: root
+    group: root
+    mode: '0750'
+
 - name: Install the Keycloak systemd service
   ansible.builtin.template:
     src: keycloak.service.j2

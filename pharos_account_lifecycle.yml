@@ -1,0 +1,20 @@
+- name: Offboard a single Pharos QA identity
+  hosts: web0
+  gather_facts: false
+  become: true
+  vars:
+    pharos_qa_offboard_apply: false
+    pharos_qa_account_id: ''
+  tasks:
+    - name: Require the exact QA identity ID
+      ansible.builtin.assert:
+        that:
+          - pharos_qa_account_id is match('^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+
+    - name: Describe the account operation
+      ansible.builtin.debug:
+        msg: Disable this identity in pharos-access-qa and revoke its existing sessions.
+
+    - name: Apply the confirmed QA account operation
+      ansible.builtin.include_tasks: roles/pharos_access/tasks/qa_account_offboard.yml
+      when: pharos_qa_offboard_apply | bool and not ansible_check_mode

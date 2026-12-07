@@ -227,6 +227,17 @@
     loop_var: pharos_access_builtin_client
     label: "{{ pharos_access_builtin_client.key }}"
 
+- name: Inspect the QA password policy data supplied by the operator
+  ansible.builtin.stat:
+    path: "{{ pharos_access_password_blocklist_path }}"
+    follow: false
+    checksum_algorithm: sha256
+  register: pharos_access_password_blocklist
+
+- name: Reconcile the dedicated QA password policy when its data is installed
+  ansible.builtin.include_tasks: qa_password_policy.yml
+  when: pharos_access_password_blocklist.stat.exists
+
 - name: Inspect the previous release for rollback
   ansible.builtin.stat:
     path: /opt/pharos-access/current

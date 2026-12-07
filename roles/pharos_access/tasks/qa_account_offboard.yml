@@ -1,0 +1,80 @@
+- name: Authenticate the established identity operator
+  ansible.builtin.uri:
+    url: https://auth.llight.io/realms/master/protocol/openid-connect/token
+    method: POST
+    body_format: form-urlencoded
+    body:
+      client_id: admin-cli
+      grant_type: password
+      username: "{{ keycloak_admin_user }}"
+      password: "{{ keycloak_admin_password }}"
+    follow_redirects: none
+  register: pharos_qa_offboard_operator
+  no_log: true
+
+- name: Disable and revoke the exact account with the scoped identity operator
+  vars:
+    pharos_qa_offboard_user_url: "https://auth.llight.io/admin/realms/pharos-access-qa/users/{{ pharos_qa_account_id }}"
+    pharos_qa_offboard_headers:
+      Authorization: "Bearer {{ pharos_qa_offboard_operator.json.access_token }}"
+  block:
+    - name: Read the identity before offboarding
+      ansible.builtin.uri:
+        url: "{{ pharos_qa_offboard_user_url }}"
+        headers: "{{ pharos_qa_offboard_headers }}"
+        follow_redirects: none
+      register: pharos_qa_offboard_before
+      no_log: true
+
+    - name: Confirm the read identifies the requested user
+      ansible.builtin.assert:
+        that:
+          - pharos_qa_offboard_before.json.id == pharos_qa_account_id
+          - pharos_qa_offboard_before.json.enabled is boolean
+      no_log: true
+
+    - name: Disable the identity before revoking sessions
+      ansible.builtin.uri:
+        url: "{{ pharos_qa_offboard_user_url }}"
+        headers: "{{ pharos_qa_offboard_headers }}"
+        method: PUT
+        body_format: json
+        body:
+          enabled: false
+        status_code: 204
+        follow_redirects: none
+      when: pharos_qa_offboard_before.json.enabled
+      no_log: true
+
+    - name: Revoke every session belonging to the disabled identity
+      ansible.builtin.uri:
+        url: "{{ pharos_qa_offboard_user_url }}/logout"
+        headers: "{{ pharos_qa_offboard_headers }}"
+        method: POST
+        status_code: 204
+        follow_redirects: none
+      no_log: true
+
+    - name: Verify the identity remains disabled
+      ansible.builtin.uri:
+        url: "{{ pharos_qa_offboard_user_url }}"
+        headers: "{{ pharos_qa_offboard_headers }}"
+        follow_redirects: none
+      register: pharos_qa_offboard_after
+      no_log: true
+
+    - name: Verify the disabled identity has no remaining active sessions
+      ansible.builtin.uri:
+        url: "{{ pharos_qa_offboard_user_url }}/sessions"
+        headers: "{{ pharos_qa_offboard_headers }}"
+        follow_redirects: none
+      register: pharos_qa_offboard_sessions
+      no_log: true
+
+    - name: Require verified offboarding before reporting success
+      ansible.builtin.assert:
+        that:
+          - pharos_qa_offboard_after.json.id == pharos_qa_account_id
+          - pharos_qa_offboard_after.json.enabled is sameas false
+          - pharos_qa_offboard_sessions.json == []
+        fail_msg: Offboarding could not be verified. Retry this operation for the same identity.

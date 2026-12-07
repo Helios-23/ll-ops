@@ -7,6 +7,8 @@ pharos_access_certbot_email: "{{ admin_email }}"
 pharos_access_issuer: https://auth.llight.io/realms/pharos-access-qa
 pharos_access_environment: {}
 pharos_access_realm_definition: {}
+pharos_access_password_blocklist_path: /opt/keycloak/pharos-password-blacklists/pharos-common-12.txt
+pharos_denylist_digest: 7baf9176eb59551947ef7d4d47654da4e17d02251dc905292e10844ff23c1031
 pharos_access_refresh_token_policy:
   revokeRefreshToken: true
   refreshTokenMaxReuse: 0
