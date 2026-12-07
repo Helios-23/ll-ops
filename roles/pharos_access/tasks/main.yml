@@ -184,10 +184,28 @@
     headers:
       Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
     body_format: json
-    body: "{{ pharos_access_realm_definition }}"
+    body: "{{ pharos_access_realm_definition | combine(pharos_access_refresh_token_policy) }}"
     status_code: 201
     follow_redirects: none
   when: pharos_access_realm.status == 404
+  no_log: true
+
+- name: Require single-use refresh tokens in the existing QA realm
+  ansible.builtin.uri:
+    url: https://auth.llight.io/admin/realms/pharos-access-qa
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    body_format: json
+    body: "{{ pharos_access_refresh_token_policy }}"
+    follow_redirects: none
+    status_code: 204
+  when:
+    - pharos_access_realm.status == 200
+    - pharos_access_realm.json.realm == 'pharos-access-qa'
+    - >
+      (pharos_access_realm.json.revokeRefreshToken | default(false)) != pharos_access_refresh_token_policy.revokeRefreshToken
+      or (pharos_access_realm.json.refreshTokenMaxReuse | default(-1)) != pharos_access_refresh_token_policy.refreshTokenMaxReuse
   no_log: true
 
 - name: Require the dedicated realm provisioning credential before promotion
