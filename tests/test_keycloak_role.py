@@ -19,13 +19,14 @@ ROOT = Path(__file__).resolve().parents[1]
 ROLE = ROOT / 'roles/keycloak'
 
 
-def render_stack(directory):
+def render_stack(directory, **overrides):
     values = yaml.safe_load((ROLE / 'defaults/main.yml').read_text())
     values.update(keycloak_directory=str(directory), keycloak_tls_directory=str(directory / 'tls'),
                   keycloak_hostname='https://localhost:18443', keycloak_https_port=18443,
                   keycloak_admin_user='ll-admin',
                   keycloak_credentials={'admin_password': uuid.uuid4().hex,
                                         'database_password': uuid.uuid4().hex})
+    values.update(overrides)
     environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
     environment.filters['to_json'] = json.dumps
     for template in (ROLE / 'templates').glob('*.j2'):
@@ -35,6 +36,20 @@ def render_stack(directory):
 
 
 class KeycloakRoleTests(unittest.TestCase):
+    def test_qa_provider_mount_requires_opt_in_and_is_read_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            mount_target = '/opt/keycloak/providers/pharos-qa-password-reauth.jar'
+            render_stack(directory)
+            server = yaml.safe_load((directory / 'compose.yml').read_text())['services']['keycloak']
+            self.assertNotIn(mount_target, [mount['target'] for mount in server['volumes']])
+            render_stack(directory, keycloak_qa_provider_digest='a' * 64)
+            server = yaml.safe_load((directory / 'compose.yml').read_text())['services']['keycloak']
+            provider, = (mount for mount in server['volumes'] if mount['target'] == mount_target)
+            self.assertEqual(provider, dict(type='bind', target=mount_target, read_only=True,
+                                           source=str(directory/'pharos-qa-providers/pharos-qa-password-reauth.jar'),
+                                           bind=dict(create_host_path=False)))
+
     def test_secure_render_and_service_lifecycle_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

@@ -20,3 +20,5 @@ keycloak_image_archives: []
 keycloak_proxy_headers: ""
 keycloak_themes: []
 keycloak_realm_branding: {}
+# Empty keeps the extension disabled. Set to the verified SHA-256 of the staged provider JAR.
+keycloak_qa_provider_digest: ""

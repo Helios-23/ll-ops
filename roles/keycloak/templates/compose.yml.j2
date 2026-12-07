@@ -42,6 +42,14 @@ services:
         read_only: true
         bind:
           create_host_path: false
+{% if keycloak_qa_provider_digest %}
+      - type: bind
+        source: {{ (keycloak_directory ~ '/pharos-qa-providers/pharos-qa-password-reauth.jar') | to_json }}
+        target: /opt/keycloak/providers/pharos-qa-password-reauth.jar
+        read_only: true
+        bind:
+          create_host_path: false
+{% endif %}
 {% if keycloak_themes | length > 0 %}
       - type: bind
         source: {{ (keycloak_directory ~ '/themes') | to_json }}

@@ -96,6 +96,25 @@
     fail_msg: Vault values differ from the installed credentials. Restore the retained values or use an explicit credential rotation workflow.
   no_log: true
 
+- name: Check the staged QA password reauthentication provider
+  when: keycloak_qa_provider_digest | length > 0
+  block:
+    - name: Measure the exact provider archive
+      ansible.builtin.stat:
+        path: "{{ keycloak_directory }}/pharos-qa-providers/pharos-qa-password-reauth.jar"
+        follow: false
+        checksum_algorithm: sha256
+      register: keycloak_qa_password_reauth_jar
+
+    - name: Require the reviewed read-only provider archive
+      ansible.builtin.assert:
+        that:
+          - keycloak_qa_password_reauth_jar.stat.isreg | default(false)
+          - keycloak_qa_password_reauth_jar.stat.uid == 0
+          - keycloak_qa_password_reauth_jar.stat.mode == '0444'
+          - keycloak_qa_password_reauth_jar.stat.checksum == keycloak_qa_provider_digest
+        fail_msg: Stage the locally validated QA password reauthentication provider before applying this role.
+
 - name: Render private service configuration
   ansible.builtin.template:
     src: "{{ item }}.j2"

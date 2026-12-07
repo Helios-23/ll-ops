@@ -17,6 +17,7 @@ keycloak_hostname: https://auth.llight.io
 keycloak_nginx_hostname: auth.llight.io
 keycloak_proxy_headers: xforwarded
 keycloak_themes: [pharos, pharos-proof]
+keycloak_qa_provider_digest: bff0d85d537113a819b7506efe15581ff1bf4ba4b7fbe6dfee4ee32f1f55397d
 keycloak_realm_branding:
   realm: pharos-access-qa
   display_name: Pharos Proof review app
