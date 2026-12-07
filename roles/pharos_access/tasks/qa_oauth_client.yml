@@ -1,0 +1,40 @@
+- name: Read the exact built-in QA OAuth client
+  ansible.builtin.uri:
+    url: "https://auth.llight.io/admin/realms/pharos-access-qa/clients?clientId={{ pharos_access_builtin_client.key | urlencode }}&max=2"
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    follow_redirects: none
+    return_content: true
+  register: pharos_access_qa_client
+  no_log: true
+
+- name: Require exactly one matching QA OAuth client
+  ansible.builtin.assert:
+    that:
+      - pharos_access_qa_client.json | length == 1
+      - pharos_access_qa_client.json[0].clientId == pharos_access_builtin_client.key
+      - pharos_access_qa_client.json[0].protocol == 'openid-connect'
+      - pharos_access_qa_client.json[0].id is match('^[0-9a-fA-F-]{36}$')
+    fail_msg: "Unable to identify the built-in QA OAuth client {{ pharos_access_builtin_client.key }}"
+
+- name: Apply the dedicated QA client policy
+  ansible.builtin.uri:
+    url: "https://auth.llight.io/admin/realms/pharos-access-qa/clients/{{ pharos_access_qa_client.json[0].id }}"
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    body_format: json
+    body: "{{ pharos_access_builtin_client.value }}"
+    status_code: 204
+    follow_redirects: none
+  when: >-
+    ('redirectUris' in pharos_access_builtin_client.value and
+     (pharos_access_qa_client.json[0].redirectUris | default([]) | sort(case_sensitive=true)) !=
+     (pharos_access_builtin_client.value.redirectUris | sort(case_sensitive=true)))
+    or ('directAccessGrantsEnabled' in pharos_access_builtin_client.value and
+        pharos_access_qa_client.json[0].directAccessGrantsEnabled !=
+        pharos_access_builtin_client.value.directAccessGrantsEnabled)
+    or ('standardFlowEnabled' in pharos_access_builtin_client.value and
+        pharos_access_qa_client.json[0].standardFlowEnabled !=
+        pharos_access_builtin_client.value.standardFlowEnabled)
+  no_log: true

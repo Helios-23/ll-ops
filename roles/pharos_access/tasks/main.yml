@@ -220,6 +220,13 @@
     follow_redirects: none
   no_log: true
 
+- name: Reconcile built-in OAuth clients in the dedicated QA realm
+  ansible.builtin.include_tasks: qa_oauth_client.yml
+  loop: "{{ pharos_access_builtin_client_policy | dict2items }}"
+  loop_control:
+    loop_var: pharos_access_builtin_client
+    label: "{{ pharos_access_builtin_client.key }}"
+
 - name: Inspect the previous release for rollback
   ansible.builtin.stat:
     path: /opt/pharos-access/current
