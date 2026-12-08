@@ -8,6 +8,7 @@
         error_page 400 = @proof_sign_in_retry;
         sub_filter_once off;
         sub_filter '"/resources/' '"{{ pharos_auth_gateway_prefix }}/resources/';
+        sub_filter '/img/favicon.ico"' '/img/proof-favicon.svg"';
         sub_filter '"/realms/{{ pharos_auth_gateway_realm }}/' '"{{ pharos_auth_gateway_prefix }}/realms/{{ pharos_auth_gateway_realm }}/';
         sub_filter 'action="{{ pharos_auth_gateway_issuer }}/realms/{{ pharos_auth_gateway_realm }}/login-actions/' 'action="{{ pharos_auth_gateway_prefix }}/realms/{{ pharos_auth_gateway_realm }}/login-actions/';
         proxy_redirect {{ pharos_auth_gateway_issuer }}/ {{ pharos_auth_gateway_origin }}{{ pharos_auth_gateway_prefix }}/;
@@ -37,6 +38,10 @@
 
     # Keep identity resources inside this app's gateway namespace.
     location ^~ {{ pharos_auth_gateway_prefix }}/resources/ {
+        # Give the Proof icon a separate URL from the cached Keycloak favicon.
+        location ~ /login/[^/]+/img/proof-favicon[.]svg$ {
+            return 302 /proof/static/icons/proof.svg;
+        }
         rewrite ^{{ pharos_auth_gateway_prefix }}/(.*)$ /$1 break;
 {% include 'pharos_auth_gateway_upstream.conf.j2' %}
         proxy_set_header Cookie "";
