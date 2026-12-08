@@ -499,6 +499,8 @@ Configure keycloak_realm_branding with realm, display_name, email_theme and send
 
 Enable pharos_auth_gateway_enabled for the Pharos HTTPS host and install the pharos theme through keycloak_themes. The Keycloak container mounts the selected theme directory read-only; adding the mount requires a controlled Keycloak service restart. Proof app deployment selects the client login theme without changing default scopes, realm identities or the canonical issuer.
 
+The Proof sign-in gateway points the browser tab icon to the Proof app’s SVG. After reloading the gateway configuration, open `/proof/sign-in` and confirm that the favicon URL resolves to `/proof/static/icons/proof.svg`.
+
 The Proof gateway returns failed browser sign-in and logout flows with HTTP 400 to /proof_spa/ for an explicit retry. Check that a missing or expired authentication session returns there and that a fresh sign-in form still loads.
 
 The login footer links Add reviewers to /proof_spa/#operator. This page verifies the environment operator token before enabling invitation controls; its public navigation flag grants no authority and does not create a reviewer session.
