@@ -33,8 +33,8 @@
 - name: Define exact Proof login and account-setup return targets
   ansible.builtin.set_fact:
     proof_iam_required_redirects:
-      - "{{ pharos_app_deploy_proof_effective_origin }}/proof_spa/__pharos/keycloak/callback"
-      - "{{ pharos_app_deploy_proof_effective_origin }}/proof_spa/__pharos/keycloak/login"
+      - "{{ pharos_app_deploy_proof_effective_origin }}/proof/__pharos/keycloak/callback"
+      - "{{ pharos_app_deploy_proof_effective_origin }}/proof/__pharos/keycloak/login"
 
 - name: Add exact Proof callback and account-setup return targets to the existing client
   ansible.builtin.uri:

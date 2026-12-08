@@ -89,6 +89,8 @@ server {
 
 {% if pharos_auth_gateway_enabled and domain.name == pharos_auth_gateway_host %}
 {% include 'pharos_auth_gateway.conf.j2' %}
+{% elif pharos_auth_gateway_enabled %}
+    location ~ ^/proof(?:/|$) { return 404; }
 {% endif %}
 
     location / {
@@ -114,7 +116,7 @@ server {
 {% if pharos_proof_startup_compression | default(false) and domain.name == pharos_domain %}
 
         # These authenticated reads serve saved records and evidence.
-        location ~ "^/proof_spa/__review/(?:(?:project-runs|project-documents|finding-reviews)/[a-f0-9]{64}|project-finding-packets/[a-f0-9]{64}/[a-f0-9]{64}(?:,[a-f0-9]{64}){0,3}|reports/[a-f0-9]{64}/(?:report[.]json|dependency-warnings[.]json))$" {
+        location ~ "^/proof/__review/(?:(?:project-runs|project-documents|finding-reviews)/[a-f0-9]{64}|project-finding-packets/[a-f0-9]{64}/[a-f0-9]{64}(?:,[a-f0-9]{64}){0,3}|reports/[a-f0-9]{64}/(?:report[.]json|dependency-warnings[.]json))$" {
             proxy_pass http://pharos_app;
             gzip on;
             gzip_types application/json;

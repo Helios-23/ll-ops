@@ -30,7 +30,7 @@
         add_header Strict-Transport-Security "{{ pharos_hsts }}" always;
         add_header Cache-Control "no-store" always;
         add_header Referrer-Policy "no-referrer" always;
-        return 303 "/proof_spa/?sign-in=retry#reviewer-setup";
+        return 303 "/proof/?sign-in=retry#reviewer-setup";
     }
 
     location {{ pharos_auth_gateway_prefix }}/ { return 404; }
@@ -44,9 +44,9 @@
         limit_except GET HEAD { deny all; }
     }
 
-{% for path in ['/proof_spa/sign-in', '/proof_spa/__pharos/keycloak/login', '/proof_spa/__pharos/keycloak/callback'] %}
+{% for path in ['/proof/sign-in', '/proof/__pharos/keycloak/login', '/proof/__pharos/keycloak/callback'] %}
     location = {{ path }} {
-        proxy_pass http://pharos_app{% if path.endswith('/callback') %}{{ path }}{% else %}/proof_spa/__pharos/keycloak/login{% endif %};
+        proxy_pass http://pharos_app{% if path.endswith('/callback') %}{{ path }}{% else %}/proof/__pharos/keycloak/login{% endif %};
 {% if path.endswith('/callback') %}
         proxy_intercept_errors on;
         error_page 400 = @proof_sign_in_retry;
