@@ -1,3 +1,10 @@
+- name: Determine artifacts and credentials for the selected Access features
+  ansible.builtin.set_fact:
+    pharos_access_admin_enabled: "{{ pharos_access_settings.administration | default(none) is mapping }}"
+    pharos_access_web_files: >-
+      {{ ['index.html', 'app.js', 'style.css', 'settings.html', 'settings.js']
+         + (['admin.html', 'admin.js'] if pharos_access_settings.administration | default(none) is mapping else []) }}
+
 - name: Inspect the exact controller-built Linux binary
   ansible.builtin.stat:
     path: "{{ pharos_access_binary }}"
@@ -10,7 +17,7 @@
   ansible.builtin.stat:
     path: "{{ pharos_access_web_root }}/{{ item }}"
     checksum_algorithm: sha256
-  loop: [index.html, app.js, style.css, settings.html, settings.js]
+  loop: "{{ pharos_access_web_files }}"
   delegate_to: localhost
   become: false
   register: pharos_access_local_web
@@ -44,7 +51,11 @@
       - pharos_access_realm_definition.clients[1].secret == pharos_access_environment.PHAROS_PROVISIONER_SECRET
       - pharos_access_settings.payment_mode == 'stripe'
       - pharos_access_settings.email_delivery == 'smtp'
-      - pharos_access_environment.keys() | sort == ['PHAROS_ACCESS_AUTHORIZATION_SECRET', 'PHAROS_ACCESS_MANAGEMENT_SECRET', 'PHAROS_PROVISIONER_SECRET', 'PHAROS_STRIPE_SECRET', 'PHAROS_STRIPE_WEBHOOK_SECRET']
+      - >-
+        pharos_access_environment.keys() | sort ==
+        (['PHAROS_ACCESS_AUTHORIZATION_SECRET', 'PHAROS_ACCESS_MANAGEMENT_SECRET',
+          'PHAROS_PROVISIONER_SECRET', 'PHAROS_STRIPE_SECRET', 'PHAROS_STRIPE_WEBHOOK_SECRET']
+         + (['PHAROS_PROOF_ACCESS_POLICY_SECRET'] if pharos_access_admin_enabled | bool else [])) | sort
       - pharos_access_environment.PHAROS_PROVISIONER_SECRET is match('^[a-zA-Z0-9]{32,128}$')
       - pharos_access_environment.PHAROS_ACCESS_AUTHORIZATION_SECRET is match('^[a-zA-Z0-9]{32,128}$')
       - pharos_access_environment.PHAROS_ACCESS_MANAGEMENT_SECRET is match('^[a-zA-Z0-9]{32,128}$')
@@ -52,6 +63,21 @@
       - pharos_access_environment.PHAROS_STRIPE_WEBHOOK_SECRET is match('^whsec_[a-zA-Z0-9_]{16,128}$')
     fail_msg: Require the passing local Linux gate, exact HTTPS origin, real SMTP and sandbox Stripe credentials.
   no_log: true
+
+- name: Require scoped Access administration settings
+  ansible.builtin.assert:
+    that:
+      - pharos_access_settings.administration.state_dir == '/var/lib/pharos-access/administration'
+      - pharos_access_settings.administration.proof_secret_env == 'PHAROS_PROOF_ACCESS_POLICY_SECRET'
+      - pharos_access_settings.administration.administrator_subjects is sequence
+      - pharos_access_settings.administration.administrator_subjects is not string
+      - pharos_access_settings.administration.administrator_subjects | length in range(1, 17)
+      - pharos_access_environment.PHAROS_PROOF_ACCESS_POLICY_SECRET is match('^[a-zA-Z0-9]{32,128}$')
+      - pharos_access_environment.PHAROS_PROOF_ACCESS_POLICY_SECRET != pharos_access_environment.PHAROS_ACCESS_AUTHORIZATION_SECRET
+      - pharos_access_environment.PHAROS_PROOF_ACCESS_POLICY_SECRET != pharos_access_environment.PHAROS_ACCESS_MANAGEMENT_SECRET
+      - pharos_access_environment.PHAROS_PROOF_ACCESS_POLICY_SECRET != pharos_access_environment.PHAROS_PROVISIONER_SECRET
+  no_log: true
+  when: pharos_access_admin_enabled | bool
 
 - name: Require protected host storage configuration paths
   ansible.builtin.assert:
@@ -125,6 +151,15 @@
     - {path: "{{ pharos_access_release }}/bin", mode: "0755"}
     - {path: "{{ pharos_access_release }}/web", mode: "0755"}
 
+- name: Prepare private Access administration state
+  ansible.builtin.file:
+    path: /var/lib/pharos-access/administration
+    state: directory
+    owner: pharos-access
+    group: pharos-access
+    mode: "0700"
+  when: pharos_access_admin_enabled | bool
+
 - name: Make host storage settings read-only to the service identity
   ansible.builtin.file:
     path: "{{ pharos_access_runtime_conf }}"
@@ -148,7 +183,7 @@
     owner: root
     group: root
     mode: "0644"
-  loop: [index.html, app.js, style.css, settings.html, settings.js]
+  loop: "{{ pharos_access_web_files }}"
   register: pharos_access_installed_web
 
 - name: Authenticate only for scoped realm provisioning
