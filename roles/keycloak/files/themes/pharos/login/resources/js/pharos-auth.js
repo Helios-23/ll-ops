@@ -2,7 +2,8 @@
 (() => {
  const source=document.currentScript;
  const issuer=new URL(new URL(source.src).searchParams.get('issuer'));
- const mount='/proof_spa/identity';
+ const base='/proof';
+ const mount=base+'/identity';
  if(!location.pathname.startsWith(mount+'/realms/'))return;
  const realm=location.pathname.slice(mount.length).match(/^\/realms\/[^/]+\//)?.[0];
  const secure=issuer.protocol==='https:'||(issuer.protocol==='http:'&&issuer.hostname==='localhost'&&issuer.port);
@@ -40,7 +41,7 @@
    event?.preventDefault();event?.stopImmediatePropagation();
    if(restarting)return;
    restarting=true;form.reset();
-   location.replace('/proof_spa/__pharos/keycloak/login?reauthenticate=true');
+   location.replace(base+'/__pharos/keycloak/login?reauthenticate=true');
   };
   for(const type of ['pointerdown','focusin','keydown','submit'])form.addEventListener(type,renew,true);
   window.addEventListener('focus',()=>renew());
@@ -65,7 +66,7 @@
   document.addEventListener('submit',update,true);
   document.addEventListener('click',event=>{if(event.target.closest('a[href]'))update();},true);
   // Keep provider action codes out of the visible page URL; native form actions retain their full CSRF context.
-  history.replaceState(null,'','/proof_spa/sign-in');
+  history.replaceState(null,'',base+'/sign-in');
  };
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready,{once:true});else ready();
 })();
