@@ -1,4 +1,4 @@
-"""Build the QA Keycloak extension from the reviewed installed SDK and a local JDK."""
+"""Build a scoped Keycloak password-change guard from the reviewed SDK and a local JDK."""
 
 from argparse import ArgumentParser
 from hashlib import sha256
@@ -11,9 +11,12 @@ from zipfile import ZipFile, ZipInfo
 PROVIDER = Path(__file__).resolve().parents[1] / 'roles/keycloak/provider'
 SERVICES = 'org.keycloak.keycloak-services-26.8.1.jar'
 SERVICES_SHA256 = 'eef91c0d261559393e829231ab44e99d06ec380bd331ee106a2ad8c05cf32da1'
+QA_SCOPE = ('"pharos-access-qa".equals(realm.getName())\n'
+            '                        && realm.getPasswordPolicy().getMaxAuthAge() == 0')
+DEVELOPMENT_SCOPE = '"pharos".equals(realm.getName())'
 
 
-def build(lib, javac, output):
+def build(lib, javac, output, *, development=False):
     """Compile against Keycloak's packaged libraries and write a deterministic provider JAR."""
     main = lib / 'lib/main'
     if sha256((main / SERVICES).read_bytes()).hexdigest() != SERVICES_SHA256:
@@ -21,6 +24,14 @@ def build(lib, javac, output):
     source, = (PROVIDER / 'src').rglob('*.java')
     with TemporaryDirectory(prefix='keycloak-qa-provider-', dir=output.parent) as temporary:
         classes = Path(temporary)
+        if development:
+            # Scope the same protocol guard to the test realm, including persisted realm imports.
+            # The default build continues to reproduce the exact archive approved for shared QA.
+            java = source.read_text(encoding='utf-8')
+            if java.count(QA_SCOPE) != 1:
+                raise ValueError('The reviewed Keycloak password-change scope has changed.')
+            source = classes / source.name
+            source.write_text(java.replace(QA_SCOPE, DEVELOPMENT_SCOPE), encoding='utf-8')
         subprocess.run([javac, '--release', '21', '-g:none', '-Xlint:all', '-Werror',
                         '-classpath', str(main / '*'), '-d', str(classes), str(source)], check=True)
         archive_path = classes / output.name
@@ -38,6 +49,7 @@ if __name__ == '__main__':
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('--lib', required=True, type=Path, help='Exact Keycloak image /opt/keycloak/lib directory')
     parser.add_argument('--javac', default='javac')
+    parser.add_argument('--development', action='store_true', help='Require fresh passwords in the development pharos realm')
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
-    print(build(args.lib.resolve(), args.javac, args.output.resolve()))
+    print(build(args.lib.resolve(), args.javac, args.output.resolve(), development=args.development))
