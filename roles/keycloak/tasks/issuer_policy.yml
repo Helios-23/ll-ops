@@ -1,0 +1,39 @@
+- name: Read the realm currently serving the affected clients
+  ansible.builtin.uri:
+    url: "{{ pharos_issuer_origin }}/admin/realms/{{ pharos_issuer_realm }}"
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    follow_redirects: none
+  register: keycloak_issuer_policy_realm
+  no_log: true
+
+- name: Preserve existing authenticator access during the algorithm change
+  ansible.builtin.assert:
+    that:
+      - keycloak_issuer_policy_realm.json.realm == pharos_issuer_realm
+      - keycloak_issuer_policy_realm.json.otpPolicyType == 'totp'
+      - >-
+        keycloak_issuer_policy_realm.json.otpPolicyAlgorithm == 'HmacSHA256'
+        or keycloak_issuer_policy_otp_counts[pharos_issuer_realm] | int == 0
+    fail_msg: Review the existing OTP credentials and plan their migration before changing the TOTP algorithm.
+
+- name: Verify and reconcile the production enrollment password policy
+  ansible.builtin.include_tasks: issuer_enrollment_password.yml
+  when: pharos_issuer_realm == 'pharos'
+
+- name: Reconcile the request encryption and TOTP policy
+  ansible.builtin.include_role:
+    name: pharos_access
+    tasks_from: qa_issuer_crypto
+
+- name: Report scoped realm policy and changes
+  ansible.builtin.debug:
+    msg:
+      realm: "{{ pharos_issuer_realm }}"
+      mode: "{{ (pharos_access_issuer_crypto_apply | bool) | ternary('apply', 'plan') }}"
+      planned_request_key_creation: "{{ pharos_access_qa_request_keys | length == 0 }}"
+      key_wrapping: RSA-OAEP-256
+      content_encryption: AES-GCM
+      previous_totp_algorithm: "{{ keycloak_issuer_policy_realm.json.otpPolicyAlgorithm }}"
+      proposed_totp_algorithm: HmacSHA256
+      enrolled_otp_credentials: "{{ keycloak_issuer_policy_otp_counts[pharos_issuer_realm] }}"

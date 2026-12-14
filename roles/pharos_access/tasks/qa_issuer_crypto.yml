@@ -1,33 +1,33 @@
-- name: Read the dedicated QA issuer configuration
+- name: Read the target issuer configuration
   ansible.builtin.uri:
-    url: https://auth.llight.io/admin/realms/pharos-access-qa
+    url: "{{ pharos_issuer_origin | default('https://auth.llight.io') }}/admin/realms/{{ pharos_issuer_realm | default('pharos-access-qa') }}"
     headers:
       Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
     follow_redirects: none
   register: pharos_access_crypto_realm
   no_log: true
 
-- name: Verify the exact issuer before applying QA cryptography settings
+- name: Verify the exact issuer before applying issuer cryptography settings
   ansible.builtin.assert:
     that:
-      - pharos_access_crypto_realm.json.realm == 'pharos-access-qa'
+      - pharos_access_crypto_realm.json.realm == (pharos_issuer_realm | default('pharos-access-qa'))
       - pharos_access_crypto_realm.json.id | length > 0
 
 - name: Read the dedicated request encryption key provider
   ansible.builtin.uri:
-    url: https://auth.llight.io/admin/realms/pharos-access-qa/components?type=org.keycloak.keys.KeyProvider
+    url: "{{ pharos_issuer_origin | default('https://auth.llight.io') }}/admin/realms/{{ pharos_issuer_realm | default('pharos-access-qa') }}/components?type=org.keycloak.keys.KeyProvider"
     headers:
       Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
     follow_redirects: none
   register: pharos_access_crypto_keys
   no_log: true
 
-- name: Select the key provider owned by the QA request encryption policy
+- name: Select the key provider owned by the request encryption policy
   ansible.builtin.set_fact:
-    pharos_access_qa_request_keys: "{{ pharos_access_crypto_keys.json | selectattr('name', 'equalto', 'pharos-qa-request-rsa-oaep-256') | list }}"
+    pharos_access_qa_request_keys: "{{ pharos_access_crypto_keys.json | selectattr('name', 'equalto', pharos_issuer_rsa_key_name | default('pharos-qa-request-rsa-oaep-256')) | list }}"
   no_log: true
 
-- name: Confirm any existing key provider matches the approved QA encryption policy
+- name: Confirm any existing key provider matches the approved encryption policy
   ansible.builtin.assert:
     that:
       - pharos_access_qa_request_keys | length <= 1
@@ -40,15 +40,15 @@
          pharos_access_qa_request_keys[0].config.enabled == ['true'])
   no_log: true
 
-- name: Add the approved dedicated QA request encryption key
+- name: Add the approved request encryption key
   ansible.builtin.uri:
-    url: https://auth.llight.io/admin/realms/pharos-access-qa/components
+    url: "{{ pharos_issuer_origin | default('https://auth.llight.io') }}/admin/realms/{{ pharos_issuer_realm | default('pharos-access-qa') }}/components"
     method: POST
     headers:
       Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
     body_format: json
     body:
-      name: pharos-qa-request-rsa-oaep-256
+      name: "{{ pharos_issuer_rsa_key_name | default('pharos-qa-request-rsa-oaep-256') }}"
       providerId: rsa-enc-generated
       providerType: org.keycloak.keys.KeyProvider
       parentId: "{{ pharos_access_crypto_realm.json.id }}"
@@ -65,20 +65,20 @@
     - pharos_access_qa_request_keys | length == 0
   no_log: true
 
-- name: Enumerate authorization clients in the dedicated QA realm
+- name: Enumerate authorization clients in the target realm
   ansible.builtin.uri:
-    url: https://auth.llight.io/admin/realms/pharos-access-qa/clients?first=0&max=128
+    url: "{{ pharos_issuer_origin | default('https://auth.llight.io') }}/admin/realms/{{ pharos_issuer_realm | default('pharos-access-qa') }}/clients?first=0&max=128"
     headers:
       Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
     follow_redirects: none
   register: pharos_access_crypto_clients
   no_log: true
 
-- name: Verify the client list is complete within the QA role limit
+- name: Verify the client list is complete within the role limit
   ansible.builtin.assert:
     that: pharos_access_crypto_clients.json | length < 128
 
-- name: Reconcile encrypted request settings for each active QA browser client
+- name: Reconcile encrypted request settings for each active browser client
   ansible.builtin.include_tasks: qa_issuer_crypto_client.yml
   loop: "{{ pharos_access_crypto_clients.json }}"
   loop_control:
@@ -87,13 +87,13 @@
   when:
     - pharos_access_crypto_client.enabled | default(false)
     - pharos_access_crypto_client.protocol | default('') == 'openid-connect'
-    - pharos_access_crypto_client.standardFlowEnabled | default(false)
+    - (pharos_access_crypto_client.standardFlowEnabled | default(false)) or (pharos_access_crypto_client.implicitFlowEnabled | default(false))
     - not (pharos_access_crypto_client.bearerOnly | default(false))
   no_log: true
 
-- name: Require SHA-256 for newly enrolled QA authenticators
+- name: Require SHA-256 for newly enrolled authenticators
   ansible.builtin.uri:
-    url: https://auth.llight.io/admin/realms/pharos-access-qa
+    url: "{{ pharos_issuer_origin | default('https://auth.llight.io') }}/admin/realms/{{ pharos_issuer_realm | default('pharos-access-qa') }}"
     method: PUT
     headers:
       Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"

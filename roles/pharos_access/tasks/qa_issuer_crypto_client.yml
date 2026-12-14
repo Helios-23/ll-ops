@@ -1,4 +1,4 @@
-- name: Verify the selected QA browser client identity
+- name: Verify the selected browser client identity
   ansible.builtin.assert:
     that: pharos_access_crypto_client.id is match('^[0-9a-fA-F-]{36}$')
 
@@ -14,9 +14,9 @@
       }) }}
   no_log: true
 
-- name: Enforce the QA client policy for encrypted authorization requests
+- name: Enforce the client policy for encrypted authorization requests
   ansible.builtin.uri:
-    url: "https://auth.llight.io/admin/realms/pharos-access-qa/clients/{{ pharos_access_crypto_client.id }}"
+    url: "{{ pharos_issuer_origin | default('https://auth.llight.io') }}/admin/realms/{{ pharos_issuer_realm | default('pharos-access-qa') }}/clients/{{ pharos_access_crypto_client.id }}"
     method: PUT
     headers:
       Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"

@@ -432,6 +432,12 @@ Server resilience acceptance is complete by the operator's instruction; the acce
 The authentication tenant logs only method, path, status and timing; query strings, action tokens, cookies and request bodies are excluded from its dedicated access log.
 
 
+## Production issuer policy
+
+Use `apb keycloak_issuer_policy.yml -l web0` to plan cryptographic policy changes for the `master` and `pharos` realms. The plan checks the exact realm, counts existing OTP credentials without reading their values, and verifies the active `pharos` enrollment signing key. Review the plan before setting `keycloak_issuer_policy_apply=true`. The apply configures RSA-OAEP-256 and AES-GCM for enabled authorization clients and HMAC-SHA-256 for new TOTP credentials. It retains approved AES-192-GCM settings, existing keys and other client settings. If a realm still has OTP credentials under a different algorithm, review their migration before applying.
+
+The `pharos` realm also caps new passwords at 256 characters or the existing stricter maximum. Existing password rules remain in force. The RSA-2048 or stronger RS256 signing key keeps even the encoded signature of a setup link longer than the password limit. After applying, repeat the plan and verify ordinary browser sign-in and disposable enrollment on the affected realms.
+
 ## Native subscription service on QA
 
 The standalone access service runs at https://access.llight.io on the shared QA/production machine. It is independent of the shared Pharos runtime and uses Stripe sandbox with real Keycloak SMTP. It does not require live Stripe credentials or actual sales. Clippy is a local build lint tool; it is not a server prerequisite. The exact Linux artifact must pass local compile/check, targeted tests and deployment-shaped authenticated validation before installation. Native Rust source changes retain the repository's lint requirements; no additional target-server compiler or lint installation is needed.

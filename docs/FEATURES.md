@@ -14,6 +14,7 @@ Use this as the quick command map. The **Complete Tag Index** and **Role Notes**
 | `pharos_access.yml` | `web0` shared QA/production host | plan by default; exact-target gate, separate real-SMTP QA realm, sandbox Stripe, persistent native access service, dedicated access HTTPS tenant and Certbot renewal; preserve existing sites | `pharos_access` | `pharos_access` |
 | `pharos_account_lifecycle.yml` | `web0`, dedicated QA realm | plan by default; disable one explicitly identified account, revoke its sessions and verify zero active sessions | none | none |
 | `keycloak_application.yml` | `web0` shared QA/production host | plan by default; scoped subscription realm and clients, Vault provisioner secret, and Docker-private SMTP-to-SSH capture forwarding | `keycloak_application` | `keycloak_application` |
+| `keycloak_issuer_policy.yml` | `web0` shared QA/production host | plan by default; reconciles encrypted browser requests, TOTP enrollment and the production enrollment password limit | `keycloak_issuer_policy` | `keycloak`, `pharos_access` |
 | `keycloak.yml` | `web0` shared QA/production host | plan by default; opt-in Docker Engine and dedicated HTTPS Keycloak/PostgreSQL service installation using locally staged images and Vault credentials; dedicated auth Nginx TLS site and webroot certificate issuance | `keycloak` | `keycloak` |
 | `setup_pharos.yml` | `web0` | baseline the public web host, nginx, TLS, and the Pharos edge vhost | `web_server` | `harden`, `nginx`, `certbot_tls`, `pharos`, `pharos_nginx` |
 | `deploy.yml` | `web0` | deploy either the Pharos runtime package or a single Pharos app bundle; Proof deployment provisions its external review control/evidence boundary, host configuration and retained operator credential and local-runner execution boundary | `pharos_runtime`, `pharos_app`, `pharos_proof_worker` | `pharos_runtime`, `pharos_app`, `pharos_proof_worker` |
@@ -116,7 +117,7 @@ apb cloud_bootstrap.yml -e cloud_bootstrap_provider=azure
 
 | Tags |
 | --- |
-| `admin`, `cloud_bootstrap`, `kymstr`, `keycloak`, `keycloak_application`, `pharos_access`, `pharos_app`, `pharos_proof_worker`, `pharos_runtime`, `pharos_services`, `terraform`, `web_server` |
+| `admin`, `cloud_bootstrap`, `kymstr`, `keycloak`, `keycloak_application`, `keycloak_issuer_policy`, `pharos_access`, `pharos_app`, `pharos_proof_worker`, `pharos_runtime`, `pharos_services`, `terraform`, `web_server` |
 
 ### Role-level tags
 
