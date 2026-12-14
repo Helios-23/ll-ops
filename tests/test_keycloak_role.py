@@ -1,6 +1,7 @@
 """Local render and lifecycle checks for the dedicated Keycloak stack."""
 import json
 import os
+import runpy
 import shutil
 from pathlib import Path
 import ssl
@@ -11,6 +12,7 @@ import unittest
 import urllib.parse
 import urllib.request
 import uuid
+from zipfile import ZipFile
 
 import jinja2
 import yaml
@@ -49,6 +51,26 @@ class KeycloakRoleTests(unittest.TestCase):
             self.assertEqual(provider, dict(type='bind', target=mount_target, read_only=True,
                                            source=str(directory/'pharos-qa-providers/pharos-qa-password-reauth.jar'),
                                            bind=dict(create_host_path=False)))
+
+    def test_successor_provider_preserves_unrelated_installed_entries(self):
+        builder = runpy.run_path(str(ROOT / 'bin/build_keycloak_qa_provider.py'))
+        owned = builder['PROTOCOL_CLASS']
+        descriptor = builder['PROTOCOL_DESCRIPTOR']
+        resources = ROLE / 'provider/resources'
+        preserved = {descriptor: (resources / descriptor).read_bytes(), 'other.class': b'retained'}
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            baseline = directory / 'baseline.jar'
+            candidate = directory / 'candidate.jar'
+            with ZipFile(baseline, 'w') as archive:
+                for name, data in preserved.items():
+                    archive.writestr(name, data)
+                archive.writestr(owned + '.class', b'old factory')
+                archive.writestr(owned + '$Protocol.class', b'old nested class')
+            with ZipFile(candidate, 'w') as archive:
+                builder['retain_provider_entries'](archive, baseline, resources)
+            with ZipFile(candidate) as archive:
+                self.assertEqual({name: archive.read(name) for name in archive.namelist()}, preserved)
 
     def test_secure_render_and_service_lifecycle_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
