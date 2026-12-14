@@ -446,6 +446,8 @@ Use `pharos_account_lifecycle.yml` to offboard a QA identity. Provide the exact 
 
 The QA password policy uses the private `pharos-common-12.txt` operator input under `/opt/keycloak/pharos-password-blacklists`. It contains the first 3,000 distinct case-insensitive ASCII entries of 12 to 256 characters from the ranked Pwdb data at SecLists revision `ceb2223e60b15733ce9c91f05338f934cc73ded2`. The access role verifies the installed SHA-256 and service readability before enabling the blocklist in the dedicated QA realm. Keep the data in deployment custody and use the published digest for reporting. [SecLists project and license](https://github.com/danielmiessler/SecLists)
 
+The QA access role limits new passwords to 256 characters and retains any stricter maximum already configured. The QA issuer signs setup links with an RSA-2048 or stronger RS256 key. The encoded signature alone is longer than the password limit, so the setup key cannot become the account password. Verify the signing key size before changing the QA key provider.
+
 The QA access role sets the password-change authentication age to zero. The QA Keycloak extension enforces that policy for the self-service password-change action in `pharos-access-qa`, including when the browser just signed in. It delegates ordinary sign-in, other actions and other realms to Keycloak.
 
 The same builder accepts `--development` to produce the guard used by the Pharos development Compose stack. That build requires fresh authentication for self-service password changes in the `pharos` realm, including realms imported before the guard was installed. Use the default build for the shared QA issuer.
