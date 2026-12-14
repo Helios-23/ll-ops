@@ -448,6 +448,8 @@ The QA password policy uses the private `pharos-common-12.txt` operator input un
 
 The QA access role limits new passwords to 256 characters and retains any stricter maximum already configured. The QA issuer signs setup links with an RSA-2048 or stronger RS256 key. The encoded signature alone is longer than the password limit, so the setup key cannot become the account password. Verify the signing key size before changing the QA key provider.
 
+The QA issuer uses RSA-OAEP-256 and AES-GCM for encrypted authorization requests made through active browser clients. Clients with an approved AES-192-GCM setting keep it, and other active browser clients use AES-256-GCM. Ordinary authorization requests still follow the existing login flow. New QA TOTP credentials use HMAC-SHA-256. Check stored authenticator algorithms before scheduling retirement of existing credentials.
+
 The QA access role sets the password-change authentication age to zero. The QA Keycloak extension enforces that policy for the self-service password-change action in `pharos-access-qa`, including when the browser just signed in. It delegates ordinary sign-in, other actions and other realms to Keycloak.
 
 The same builder accepts `--development` to produce the guard used by the Pharos development Compose stack. That build requires fresh authentication for self-service password changes in the `pharos` realm, including realms imported before the guard was installed. Use the default build for the shared QA issuer.

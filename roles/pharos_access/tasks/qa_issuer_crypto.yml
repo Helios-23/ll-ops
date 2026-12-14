@@ -1,0 +1,114 @@
+- name: Read the dedicated QA issuer configuration
+  ansible.builtin.uri:
+    url: https://auth.llight.io/admin/realms/pharos-access-qa
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    follow_redirects: none
+  register: pharos_access_crypto_realm
+  no_log: true
+
+- name: Verify the exact issuer before applying QA cryptography settings
+  ansible.builtin.assert:
+    that:
+      - pharos_access_crypto_realm.json.realm == 'pharos-access-qa'
+      - pharos_access_crypto_realm.json.id | length > 0
+
+- name: Read the dedicated request encryption key provider
+  ansible.builtin.uri:
+    url: https://auth.llight.io/admin/realms/pharos-access-qa/components?type=org.keycloak.keys.KeyProvider
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    follow_redirects: none
+  register: pharos_access_crypto_keys
+  no_log: true
+
+- name: Select the key provider owned by the QA request encryption policy
+  ansible.builtin.set_fact:
+    pharos_access_qa_request_keys: "{{ pharos_access_crypto_keys.json | selectattr('name', 'equalto', 'pharos-qa-request-rsa-oaep-256') | list }}"
+  no_log: true
+
+- name: Confirm any existing key provider matches the approved QA encryption policy
+  ansible.builtin.assert:
+    that:
+      - pharos_access_qa_request_keys | length <= 1
+      - >-
+        pharos_access_qa_request_keys | length == 0 or
+        (pharos_access_qa_request_keys[0].providerId == 'rsa-enc-generated' and
+         pharos_access_qa_request_keys[0].config.algorithm == ['RSA-OAEP-256'] and
+         (pharos_access_qa_request_keys[0].config.keySize[0] | int) >= 2048 and
+         pharos_access_qa_request_keys[0].config.active == ['true'] and
+         pharos_access_qa_request_keys[0].config.enabled == ['true'])
+  no_log: true
+
+- name: Add the approved dedicated QA request encryption key
+  ansible.builtin.uri:
+    url: https://auth.llight.io/admin/realms/pharos-access-qa/components
+    method: POST
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    body_format: json
+    body:
+      name: pharos-qa-request-rsa-oaep-256
+      providerId: rsa-enc-generated
+      providerType: org.keycloak.keys.KeyProvider
+      parentId: "{{ pharos_access_crypto_realm.json.id }}"
+      config:
+        priority: ['110']
+        algorithm: [RSA-OAEP-256]
+        keySize: ['2048']
+        active: ['true']
+        enabled: ['true']
+    status_code: 201
+    follow_redirects: none
+  when:
+    - pharos_access_issuer_crypto_apply | default(true) | bool
+    - pharos_access_qa_request_keys | length == 0
+  no_log: true
+
+- name: Enumerate authorization clients in the dedicated QA realm
+  ansible.builtin.uri:
+    url: https://auth.llight.io/admin/realms/pharos-access-qa/clients?first=0&max=128
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    follow_redirects: none
+  register: pharos_access_crypto_clients
+  no_log: true
+
+- name: Verify the client list is complete within the QA role limit
+  ansible.builtin.assert:
+    that: pharos_access_crypto_clients.json | length < 128
+
+- name: Reconcile encrypted request settings for each active QA browser client
+  ansible.builtin.include_tasks: qa_issuer_crypto_client.yml
+  loop: "{{ pharos_access_crypto_clients.json }}"
+  loop_control:
+    loop_var: pharos_access_crypto_client
+    label: "{{ pharos_access_crypto_client.clientId }}"
+  when:
+    - pharos_access_crypto_client.enabled | default(false)
+    - pharos_access_crypto_client.protocol | default('') == 'openid-connect'
+    - pharos_access_crypto_client.standardFlowEnabled | default(false)
+    - not (pharos_access_crypto_client.bearerOnly | default(false))
+  no_log: true
+
+- name: Require SHA-256 for newly enrolled QA authenticators
+  ansible.builtin.uri:
+    url: https://auth.llight.io/admin/realms/pharos-access-qa
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    body_format: json
+    body:
+      otpPolicyType: "{{ pharos_access_crypto_realm.json.otpPolicyType }}"
+      otpPolicyAlgorithm: HmacSHA256
+      otpPolicyDigits: "{{ pharos_access_crypto_realm.json.otpPolicyDigits }}"
+      otpPolicyPeriod: "{{ pharos_access_crypto_realm.json.otpPolicyPeriod }}"
+      otpPolicyInitialCounter: "{{ pharos_access_crypto_realm.json.otpPolicyInitialCounter }}"
+      otpPolicyLookAheadWindow: "{{ pharos_access_crypto_realm.json.otpPolicyLookAheadWindow }}"
+      otpPolicyCodeReusable: "{{ pharos_access_crypto_realm.json.otpPolicyCodeReusable | default(false) }}"
+    status_code: 204
+    follow_redirects: none
+  when:
+    - pharos_access_issuer_crypto_apply | default(true) | bool
+    - pharos_access_crypto_realm.json.otpPolicyAlgorithm != 'HmacSHA256'
+  no_log: true

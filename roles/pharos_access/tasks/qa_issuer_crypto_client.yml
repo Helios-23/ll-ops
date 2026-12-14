@@ -1,0 +1,31 @@
+- name: Verify the selected QA browser client identity
+  ansible.builtin.assert:
+    that: pharos_access_crypto_client.id is match('^[0-9a-fA-F-]{36}$')
+
+- name: Preserve the approved AES-GCM choices and all other client settings
+  ansible.builtin.set_fact:
+    pharos_access_qa_encryption_attributes: >-
+      {{ pharos_access_crypto_client.attributes | default({}, true) | combine({
+          'request.object.encryption.alg': 'RSA-OAEP-256',
+          'request.object.encryption.enc':
+            (pharos_access_crypto_client.attributes | default({}, true)).get('request.object.encryption.enc')
+            if (pharos_access_crypto_client.attributes | default({}, true)).get('request.object.encryption.enc') in ['A192GCM', 'A256GCM']
+            else 'A256GCM'
+      }) }}
+  no_log: true
+
+- name: Enforce the QA client policy for encrypted authorization requests
+  ansible.builtin.uri:
+    url: "https://auth.llight.io/admin/realms/pharos-access-qa/clients/{{ pharos_access_crypto_client.id }}"
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    body_format: json
+    body:
+      attributes: "{{ pharos_access_qa_encryption_attributes }}"
+    status_code: 204
+    follow_redirects: none
+  when:
+    - pharos_access_issuer_crypto_apply | default(true) | bool
+    - pharos_access_qa_encryption_attributes != (pharos_access_crypto_client.attributes | default({}, true))
+  no_log: true

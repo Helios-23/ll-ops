@@ -273,6 +273,9 @@
   ansible.builtin.include_tasks: qa_password_policy.yml
   when: pharos_access_password_blocklist.stat.exists
 
+- name: Reconcile request encryption and new TOTP enrollment in the dedicated QA issuer
+  ansible.builtin.include_tasks: qa_issuer_crypto.yml
+
 - name: Inspect the previous release for rollback
   ansible.builtin.stat:
     path: /opt/pharos-access/current
