@@ -49,7 +49,7 @@
                   FROM realm r
                   LEFT JOIN user_entity u ON u.realm_id = r.id
                   LEFT JOIN credential c ON c.user_id = u.id AND c.type = 'otp'
-                  WHERE r.name IN ('master', 'pharos')
+                  WHERE r.name IN ('master', 'pharos-access-qa')
                   GROUP BY r.name) AS realm_counts
       register: keycloak_issuer_policy_otp_query
       changed_when: false
@@ -58,13 +58,13 @@
     - name: Verify the production realm inventory
       ansible.builtin.assert:
         that:
-          - (keycloak_issuer_policy_otp_query.stdout | from_json | list | sort) == ['master', 'pharos']
+          - (keycloak_issuer_policy_otp_query.stdout | from_json | list | sort) == ['master', 'pharos-access-qa']
 
     - name: Inspect and reconcile one explicitly scoped issuer realm at a time
       ansible.builtin.include_role:
         name: keycloak
         tasks_from: issuer_policy
-      loop: [master, pharos]
+      loop: [master, pharos-access-qa]
       loop_control:
         loop_var: pharos_issuer_realm
       vars:

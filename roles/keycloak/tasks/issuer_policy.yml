@@ -19,7 +19,7 @@
 
 - name: Verify and reconcile the production enrollment password policy
   ansible.builtin.include_tasks: issuer_enrollment_password.yml
-  when: pharos_issuer_realm == 'pharos'
+  when: pharos_issuer_realm == 'pharos-access-qa'
 
 - name: Reconcile the request encryption and TOTP policy
   ansible.builtin.include_role:

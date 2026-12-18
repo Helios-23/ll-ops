@@ -38,6 +38,14 @@ def render_stack(directory, **overrides):
 
 
 class KeycloakRoleTests(unittest.TestCase):
+    def test_hosted_issuer_policy_does_not_require_development_realm(self):
+        play, = yaml.safe_load((ROOT / 'keycloak_issuer_policy.yml').read_text())
+        reconciliation = [task for task in play['tasks'] if 'ansible.builtin.include_role' in task]
+        self.assertEqual(len(reconciliation), 1)
+        self.assertEqual(reconciliation[0]['loop'], ['master', 'pharos-access-qa'])
+        self.assertFalse((ROOT / 'keycloak_application.yml').exists())
+        self.assertFalse((ROOT / 'roles/keycloak_application').exists())
+
     def test_qa_provider_mount_requires_opt_in_and_is_read_only(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
