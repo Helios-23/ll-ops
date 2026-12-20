@@ -117,21 +117,8 @@
   changed_when: false
   no_log: true
 
-- name: Read the existing realm service environment privately
-  ansible.builtin.slurp:
-    src: /etc/pharos-access/service.env
-  register: proof_iam_service_environment
-  no_log: true
-
-- name: Expose only the required provisioning credential to the shared runtime
-  ansible.builtin.copy:
-    dest: /etc/pharos/proof-iam.env
-    content: "PHAROS_PROOF_IAM_PROVISIONER_SECRET={{ proof_iam_service_environment.content | b64decode | regex_findall('(?m)^PHAROS_PROVISIONER_SECRET=(.+)$') | first }}\n"
-    owner: "{{ pharos_app_deploy_owner }}"
-    group: "{{ pharos_app_deploy_group }}"
-    mode: "0600"
-  no_log: true
-  notify: Restart Pharos services
+- name: Supply configured IAM credentials while preserving the protected runtime environment
+  ansible.builtin.import_tasks: proof_iam_credentials.yml
 
 - name: Ensure runtime service override directories exist
   ansible.builtin.file:
@@ -145,7 +132,7 @@
 - name: Load the protected provisioning environment in each runtime service
   ansible.builtin.copy:
     dest: "/etc/systemd/system/{{ item }}.d/proof-iam.conf"
-    content: "[Service]\nEnvironmentFile=/etc/pharos/proof-iam.env\n"
+    content: "[Service]\nEnvironmentFile={{ pharos_app_deploy_proof_iam_environment_path }}\n"
     owner: root
     group: root
     mode: "0644"

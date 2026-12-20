@@ -171,4 +171,6 @@ The Proof app deployment integrates the central Keycloak realm through the share
 
 Proof registration resolves accounts by registered email and assigns the `proof_review` group. Deployment prepares separate `proof_ops` membership and an owner-bound operator credential for `devops@llight.io`, with protected service credentials and bounded live membership checks.
 
+Proof deployment preserves existing protected runtime environment values and supplies the configured Access reviewer-policy credential from the matching host-owned Access authority. It validates the issuer and policy origin before writing and never generates a replacement credential or changes reviewer permissions.
+
 Proof sessions remain active through actual interaction and end after fifteen minutes of inactivity. Background polling does not renew sessions; separate recent-authentication checks protect signing credential enrollment, recovery and revocation.
