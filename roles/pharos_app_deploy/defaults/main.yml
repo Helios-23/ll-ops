@@ -70,3 +70,7 @@ pharos_app_deploy_proof_iam_reviewers: []
 pharos_app_deploy_proof_iam_reviewer_groups: [proof_review]
 
 pharos_app_deploy_proof_operator_email: devops@llight.io
+
+pharos_app_deploy_proof_access_config_path: /etc/pharos-access/service.json
+pharos_app_deploy_proof_access_environment_path: /etc/pharos-access/service.env
+pharos_app_deploy_proof_iam_environment_path: /etc/pharos/proof-iam.env
