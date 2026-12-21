@@ -1,0 +1,247 @@
+"""Consolidate committed fixes and serialize validated web0 Proof deployments."""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+
+
+def run(*args, cwd=None):
+    """Run a checked controller operation without a shell."""
+    return subprocess.check_output(args, cwd=cwd, text=True).strip()
+
+
+def git(repo, *args):
+    """Resolve source identity from the selected checkout."""
+    return run('git', '-C', str(repo), *args)
+
+
+def digest(path):
+    """Hash the exact frozen deployment input."""
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def read(path, default=None):
+    """Load a coordinator record, preserving explicit missing-state handling."""
+    return json.loads(path.read_text()) if path.exists() else default
+
+
+def write(path, value):
+    """Publish state atomically while the controller lock is held."""
+    temporary = path.with_suffix('.new')
+    temporary.write_text(json.dumps(value, indent=2) + '\n')
+    temporary.chmod(0o600)
+    temporary.replace(path)
+
+
+@contextmanager
+def locked(state, name='lock', wait=False):
+    """Hold one nonblocking controller lock across consolidation or deployment."""
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (state / name).open('a') as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError as error:
+            raise ValueError('QA coordinator is busy; queued fixes remain pending. Retry after the active batch.') from error
+        yield
+
+
+def ancestor(repo, older, newer):
+    """Require every accepted fix to remain in the candidate source history."""
+    if subprocess.call(['git', '-C', str(repo), 'merge-base', '--is-ancestor', older, newer], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+        raise ValueError(f'Candidate {newer} does not contain required revision {older}. Consolidate first.')
+
+
+def clean(repo):
+    """Refuse mutable tracked source as deployment authority."""
+    if git(repo, 'status', '--porcelain', '--untracked-files=no'):
+        raise ValueError('Candidate checkout has tracked changes; commit fixes before consolidation or validation.')
+
+
+def current(repo):
+    """Refresh the main branch used to reject stale snapshots."""
+    git(repo, 'fetch', 'origin', 'main')
+    return git(repo, 'rev-parse', 'origin/main')
+
+
+def candidate_path(state, batch):
+    """Bound batch identifiers to coordinator-owned records."""
+    if len(batch) != 24 or any(c not in '0123456789abcdef' for c in batch):
+        raise ValueError('Invalid batch identifier.')
+    return state / (batch + '.json')
+
+
+def check_source(state, candidate):
+    """Reject source snapshots that omit main or a previously deployed batch."""
+    repo = Path(candidate['repo'])
+    clean(repo)
+    if git(repo, 'rev-parse', 'HEAD') != candidate['revision']:
+        raise ValueError('Checkout changed after consolidation; create and validate a new batch.')
+    ancestor(repo, current(repo), candidate['revision'])
+    deployed = read(state / 'deployed.json')
+    if deployed:
+        ancestor(repo, deployed['revision'], candidate['revision'])
+
+
+def submit(args, state):
+    """Queue an immutable commit; never deploy from a submitting chat."""
+    revision = git(args.repo, 'rev-parse', '--verify', args.revision + '^{commit}')
+    with locked(state, 'queue.lock', wait=True):
+        queue = read(state / 'queue.json', [])
+        if not any(item['revision'] == revision for item in queue):
+            queue.append({'revision': revision, 'repo': str(Path(args.repo).resolve()), 'submitted_at': time.time()})
+            write(state / 'queue.json', queue)
+    return {'queued': revision}
+
+
+def consolidate(args, state):
+    """Merge main and queued commits into a clean dedicated integration checkout."""
+    repo = Path(args.repo).resolve()
+    with locked(state):
+        reservation = read(state / 'integration.json')
+        if reservation and read(candidate_path(state, reservation['batch']), {}).get('status') in ('consolidated', 'deploying'):
+            raise ValueError(f"QA batch {reservation['batch']} owns the integration lane through validation and deployment. Submit fixes and wait.")
+        clean(repo)
+        if git(repo, 'branch', '--show-current') in ('main', 'master', ''):
+            raise ValueError('Use a dedicated integration branch, not main or a detached checkout.')
+        main = current(repo)
+        queue = read(state / 'queue.json', [])
+        refs = [main]
+        deployed = read(state / 'deployed.json')
+        if deployed:
+            if deployed.get('repo'):
+                git(repo, 'fetch', deployed['repo'], deployed['revision'])
+            refs.append(deployed['revision'])
+        for item in queue:
+            git(repo, 'fetch', item['repo'], item['revision'])
+            refs.append(item['revision'])
+        original = git(repo, 'rev-parse', 'HEAD')
+        try:
+            for revision in dict.fromkeys(refs):
+                git(repo, 'merge', '--no-edit', revision)
+        except subprocess.CalledProcessError:
+            subprocess.run(['git', '-C', str(repo), 'merge', '--abort'], check=False)
+            raise ValueError(f'Integration conflict; queue retained, no deployment. Resolve in {repo}; starting revision was {original}.')
+        batch = secrets.token_hex(12)
+        candidate = {'batch': batch, 'repo': str(repo), 'revision': git(repo, 'rev-parse', 'HEAD'), 'requests': queue, 'status': 'consolidated'}
+        write(candidate_path(state, batch), candidate)
+        write(state / 'integration.json', {'batch': batch, 'repo': str(repo), 'owner': os.environ.get('CODEX_THREAD_ID', 'integration operator')})
+    return candidate
+
+
+def abandon(args, state):
+    """Release a failed preparation without discarding any queued fixes."""
+    with locked(state):
+        path = candidate_path(state, args.batch)
+        candidate = read(path)
+        if not candidate or candidate['status'] != 'consolidated':
+            raise ValueError('Only an inactive consolidated batch may be abandoned.')
+        candidate.update(status='abandoned', reason=args.reason)
+        write(path, candidate)
+    return {'batch': args.batch, 'status': 'abandoned', 'queue_preserved': True}
+
+
+def guard(args, state):
+    """Permit a role only while its exact artifact is owned by an active batch."""
+    lease = read(state / 'active.json')
+    if not lease or not secrets.compare_digest(os.environ.get('PHAROS_QA_COORDINATOR_LEASE', ''), lease['token']):
+        raise ValueError('web0 deployment requires the shared QA coordinator; submit and consolidate fixes first.')
+    os.kill(lease['pid'], 0)
+    if args.kind != lease['kind'] or str(Path(args.artifact).resolve()) != lease['artifact'] or digest(args.artifact) != lease['sha256']:
+        raise ValueError('Deployment input differs from the validated coordinator artifact.')
+    return {'batch': lease['batch'], 'authorized': True}
+
+
+def deploy(args, state):
+    """Freeze a validated artifact and hold the shared lease through the entire rollout."""
+    with locked(state):
+        path = candidate_path(state, args.batch)
+        candidate = read(path)
+        if not candidate or candidate['status'] != 'consolidated':
+            raise ValueError('Batch must be consolidated and not already deployed.')
+        check_source(state, candidate)
+        variables = read(Path(args.vars))
+        report = read(Path(args.validation))
+        key = 'pharos_app_deploy_archive_path' if args.kind == 'app' else 'pharos_deploy_package_src'
+        if args.kind == 'app' and (variables.get('app_id') != 'proof_spa' or not variables.get('pharos_app_deploy_use_prepared_archive')):
+            raise ValueError('Proof coordinator requires an explicitly prepared proof_spa archive.')
+        if not isinstance(variables, dict) or not variables.get(key) or not isinstance(report, dict):
+            raise ValueError('Deployment variables and validation report must identify the exact artifact.')
+        artifact = Path(variables[key]).resolve()
+        sha = digest(artifact)
+        if report.get('status') != 'pass' or report.get('source_revision') != candidate['revision'] or report.get('archive_sha256' if args.kind == 'app' else 'package_sha256') != sha:
+            raise ValueError('Local green validation must bind the consolidated revision and exact artifact checksum.')
+        frozen = state / args.batch
+        frozen.mkdir(exist_ok=True)
+        target = (frozen / artifact.name).resolve()
+        shutil.copyfile(artifact, target)
+        if digest(target) != sha:
+            raise ValueError('Frozen artifact checksum mismatch.')
+        variables[key] = str(target)
+        if args.kind == 'runtime':
+            variables['pharos_deploy_preserve_existing_apps'] = True
+        if args.kind == 'app':
+            variables['pharos_app_deploy_prepared_archive_sha256'] = sha
+            variables['pharos_app_deploy_repo_dir'] = candidate['repo']
+        vars_path = frozen / 'vars.json'
+        write(vars_path, variables)
+        lease = {'batch': args.batch, 'kind': args.kind, 'artifact': str(target), 'sha256': sha, 'pid': os.getpid(), 'token': secrets.token_hex(32)}
+        write(state / 'active.json', lease)
+        candidate.update(status='deploying', sha256=sha)
+        write(path, candidate)
+        ops = Path(args.ops).resolve()
+        environment = dict(os.environ, PHAROS_QA_COORDINATOR_LEASE=lease['token'], PHAROS_QA_COORDINATOR_STATE=str(state))
+        try:
+            subprocess.run([args.ansible, 'deploy.yml', '-l', 'web0', '-t', 'pharos_app' if args.kind == 'app' else 'pharos_runtime', '--extra-vars', '@' + str(vars_path)], cwd=ops, env=environment, check=True)
+            candidate['status'] = 'deployed'
+            write(state / 'deployed.json', {'revision': candidate['revision'], 'repo': candidate['repo'], 'batch': args.batch, 'kind': args.kind, 'sha256': sha})
+            completed = {item['revision'] for item in candidate['requests']}
+            with locked(state, 'queue.lock', wait=True):
+                write(state / 'queue.json', [item for item in read(state / 'queue.json', []) if item['revision'] not in completed])
+        except BaseException:
+            candidate['status'] = 'failed'
+            raise
+        finally:
+            (state / 'active.json').unlink(missing_ok=True)
+            write(path, candidate)
+        return {'batch': args.batch, 'status': candidate['status'], 'revision': candidate['revision']}
+
+
+def main():
+    """Expose the queue, integration and exact-artifact deployment workflow."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    common = Path(git(Path(__file__).resolve().parents[1], 'rev-parse', '--path-format=absolute', '--git-common-dir'))
+    parser.add_argument('--state', type=Path, default=Path(os.environ.get('PHAROS_QA_COORDINATOR_STATE') or common / 'qa-coordinator'))
+    commands = parser.add_subparsers(dest='command', required=True)
+    sub = commands.add_parser('submit'); sub.add_argument('--repo', required=True); sub.add_argument('--revision', default='HEAD')
+    sub = commands.add_parser('consolidate'); sub.add_argument('--repo', required=True)
+    sub = commands.add_parser('status')
+    sub = commands.add_parser('abandon'); sub.add_argument('--batch', required=True); sub.add_argument('--reason', required=True)
+    sub = commands.add_parser('guard'); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--artifact', required=True)
+    sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
+    args = parser.parse_args()
+    state = args.state.resolve()
+    try:
+        if args.command == 'status':
+            result = {'pending': read(state / 'queue.json', []), 'integration': read(state / 'integration.json'), 'deployed': read(state / 'deployed.json'), 'active': {k: v for k, v in (read(state / 'active.json', {}) or {}).items() if k != 'token'}}
+            if result['integration']:
+                result['integration']['status'] = read(candidate_path(state, result['integration']['batch']), {}).get('status', 'unknown')
+        else:
+            result = globals()[args.command](args, state)
+        print(json.dumps(result, indent=2))
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

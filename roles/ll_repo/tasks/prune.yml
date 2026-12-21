@@ -1,13 +1,31 @@
-- name: Resolve ll_repo from ll_repo_type
-  ansible.builtin.set_fact:
-    ll_repo: "{{ ll_repo_dir }}/{{ ll_repo_type }}"
-
-- name: Prune archives in {{ ll_repo }} keeping newest {{ ll_repo_keep }}
-  ansible.builtin.shell: |
-    cd "{{ ll_repo }}" || exit 0
-    ls -1t 2>/dev/null \
-      | awk 'NR>{{ ll_repo_keep }}' \
-      | xargs -r rm -f --
-  args:
-    executable: /bin/sh
+- name: Resolve the managed rollout artifact directory without following an alias
+  ansible.builtin.command:
+    argv: [realpath, "{{ pharos_retention_root }}"]
+  check_mode: false
   changed_when: false
+  register: pharos_retention_real_path
+  failed_when: >-
+    pharos_retention_real_path.rc != 0 or
+    pharos_retention_real_path.stdout != pharos_retention_root
+
+- name: Find obsolete candidates in the exact rollout artifact family
+  ansible.builtin.find:
+    paths: "{{ pharos_retention_root }}"
+    patterns: "{{ pharos_retention_pattern }}"
+    use_regex: true
+    file_type: "{{ pharos_retention_type | default('file') }}"
+    hidden: "{{ pharos_retention_hidden | default(false) }}"
+    recurse: false
+    follow: false
+  register: pharos_retention_candidates
+
+- name: Remove superseded rollout artifacts after verification
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ pharos_retention_candidates.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when:
+    - not ansible_check_mode
+    - (item.path | basename) not in pharos_retention_keep

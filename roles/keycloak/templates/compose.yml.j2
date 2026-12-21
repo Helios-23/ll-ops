@@ -4,6 +4,7 @@ services:
     mem_limit: {{ keycloak_postgres_memory_limit | to_json }}
     image: {{ keycloak_postgres_image | to_json }}
     pull_policy: never
+    command: [postgres, -c, password_encryption=scram-sha-256, -c, scram_iterations=600000]
     restart: unless-stopped
     env_file: [postgres.env]
     volumes:
@@ -23,7 +24,10 @@ services:
     pull_policy: never
     restart: unless-stopped
     command: [start]
-    env_file: [keycloak.env]
+    env_file:
+      - keycloak.env
+      - path: /etc/pharos/qa-grant-audit.env
+        required: false
     depends_on:
       database:
         condition: service_healthy

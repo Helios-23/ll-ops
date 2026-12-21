@@ -32,6 +32,12 @@
         - "{{ pharos_build_binary_dir }}"
         - "{{ pharos_build_package_dir }}"
 
+    - name: Serialize build and retention on this output directory
+      ansible.builtin.command:
+        argv: [mkdir, -m, '0700', "{{ pharos_build_binary_dir }}/.pharos-build.lock"]
+      register: pharos_build_output_lock
+      when: not ansible_check_mode
+
     - name: Clone or update Pharos repository
       ansible.builtin.git:
         repo: "git@github.com:Helios-23/pharos.git"
@@ -158,16 +164,17 @@
 
     # Docker Compose orchestration
     - name: Build ALL Pharos targets in parallel via Docker Compose
-      command: docker compose --profile all up
-      args:
-        chdir: "{{ pharos_build_compose_dir }}"
-      register: pharos_build_compose_up
-      when: pharos_build_target == 'all'
-
-    - name: Clean up Pharos compose resources
-      command: docker compose down --remove-orphans
-      args:
-        chdir: "{{ pharos_build_compose_dir }}"
+      block:
+        - name: Build the configured target matrix
+          ansible.builtin.command: docker compose --profile all up
+          args:
+            chdir: "{{ pharos_build_compose_dir }}"
+          register: pharos_build_compose_up
+      always:
+        - name: Clean up Pharos compose resources
+          ansible.builtin.command: docker compose down --remove-orphans
+          args:
+            chdir: "{{ pharos_build_compose_dir }}"
       when: pharos_build_target == 'all'
 
     - name: Build single Pharos target sequentially
@@ -209,7 +216,23 @@
           {{ file }}
           {% endfor %}
 
-    - name: Cleanup checksum snapshots
+    - name: Retire old controller packages after verifying every selected build output
+      ansible.builtin.command:
+        argv: >-
+          {{ ['python3', playbook_dir ~ '/bin/pharos_build_retention.py',
+              pharos_build_package_dir, pharos_build_binary_dir ~ '/pre_build_hashes.txt']
+             + pharos_build_selected_targets }}
+      register: pharos_build_retention
+      changed_when: pharos_build_retention.stdout | length > 0
+
+  always:
+    - name: Clean up this build's checksum snapshot
       ansible.builtin.file:
         path: "{{ pharos_build_binary_dir }}/pre_build_hashes.txt"
         state: absent
+      when: pharos_build_output_lock.rc | default(1) == 0
+
+    - name: Release the acquired build output lock
+      ansible.builtin.command:
+        argv: [rmdir, "{{ pharos_build_binary_dir }}/.pharos-build.lock"]
+      when: pharos_build_output_lock.rc | default(1) == 0

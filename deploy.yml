@@ -16,9 +16,18 @@
   gather_facts: false
   tags:
     - pharos_runtime
-  roles:
-    - role: pharos_deploy
-      tags: pharos_runtime
+  tasks:
+    - name: Deploy and retain the last verified Pharos runtime
+      block:
+        - ansible.builtin.import_role:
+            name: ll_repo
+            tasks_from: lock.yml
+        - ansible.builtin.import_role:
+            name: pharos_deploy
+      always:
+        - ansible.builtin.import_role:
+            name: ll_repo
+            tasks_from: unlock.yml
 
 - name: Deploy Pharos app bundle
   hosts: web0
@@ -32,7 +41,22 @@
     clean_dist: false
     # Update repositories on the controller before building when true
     update_repo: false
-  roles:
-    - role: pharos_app_deploy
-      tags:
-        - pharos_app
+  tasks:
+    - name: Deploy and retain the last verified app bundle
+      block:
+        - ansible.builtin.import_role:
+            name: ll_repo
+            tasks_from: lock.yml
+        - ansible.builtin.import_role:
+            name: pharos_app_deploy
+      always:
+        - name: Remove this deployment's private app staging directory
+          ansible.builtin.file:
+            path: "{{ pharos_app_deploy_stage.path }}"
+            state: absent
+          when:
+            - pharos_app_deploy_stage.path is defined
+            - not (pharos_app_deploy_preserve_failed_stage | default(false) | bool)
+        - ansible.builtin.import_role:
+            name: ll_repo
+            tasks_from: unlock.yml

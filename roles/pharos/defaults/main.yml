@@ -6,10 +6,13 @@ domain_list:
     root_url: "/"
     legacy_root_url: "/llight"
     favicon_url: "/static/img/favicon.ico"
+    observe_preview: true
   - name: "www.{{ domain }}"
     root_url: "/"
     legacy_root_url: "/llight"
     favicon_url: "/static/img/favicon.ico"
+    observe_preview_origin: "https://{{ domain }}"
+pharos_observe_preview_root: /srv/pharos/apps/llight/payload
 pharos_use_socket: false
 pharos_socket_path: "/run/pharos/pharos.sock"
 pharos_service_host: "127.0.0.1"

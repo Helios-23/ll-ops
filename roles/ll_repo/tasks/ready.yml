@@ -1,0 +1,27 @@
+- name: Wait for the Pharos runtime readiness socket
+  ansible.builtin.uri:
+    url: http://localhost/ready
+    unix_socket: "{{ pharos_socket_path | default('/run/pharos/pharos.sock') }}"
+    headers:
+      Host: "{{ fqdn | default('localhost') }}"
+    return_content: true
+    timeout: 3
+  register: pharos_rollout_ready
+  until:
+    - pharos_rollout_ready.status | default(0) == 200
+    - "'server_status=ready' in (pharos_rollout_ready.content | default(''))"
+  retries: 20
+  delay: 2
+
+- name: Verify all mounted Pharos apps are healthy before rotating backups
+  ansible.builtin.uri:
+    url: http://localhost/health
+    unix_socket: "{{ pharos_socket_path | default('/run/pharos/pharos.sock') }}"
+    headers:
+      Host: "{{ fqdn | default('localhost') }}"
+    return_content: true
+    timeout: 3
+  register: pharos_rollout_health
+  failed_when: >-
+    pharos_rollout_health.status | default(0) != 200 or
+    not (pharos_rollout_health.content | default('') is search('(?m)^failed_app_count=0\r?$'))

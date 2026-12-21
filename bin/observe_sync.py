@@ -22,7 +22,9 @@ from urllib import error, parse, request
 
 from observe_alerts import Rule, check_time, component_check, probe_sites, publish_sites, report_check, sites_from_profile
 from observe_discovery import configured_sources, inventory_groups, path as source_path, read_profile
-from observe_resources import installed_region, installed_ssh_keys, ssh_key_rows, terraform_resource
+from observe_gcp import GcpFirewallSource, credentials_path
+from observe_resources import (classic_firewall, effective_firewall_entries, installed_region,
+                               installed_ssh_keys, leaf, ssh_key_rows, terraform_resource)
 from observe_spaceship import NoRedirect, host_name, provider_records, summarize_dns
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -388,17 +390,25 @@ def publish_log_batches(observe, records, allowed_nodes):
 
 
 class Observe:
-    """Send observations through authenticated native Observe actions on loopback."""
+    """Send observations through authenticated native Observe actions."""
 
-    def __init__(self, url, credentials):
+    @classmethod
+    def connect(cls, args):
+        """Open a collector session for the selected and explicitly trusted destination."""
+        return cls(args.url, args.credentials_file, getattr(args, "trusted_https_origin", None))
+
+    def __init__(self, url, credentials, trusted_https_origin=None):
         parsed = parse.urlsplit(url)
-        if (parsed.scheme != "http" or parsed.hostname not in ("localhost", "127.0.0.1", "::1")
-                or parsed.username or parsed.password or parsed.path.rstrip("/") != "/observe"
+        self.origin = f"{parsed.scheme}://{parsed.netloc}"
+        loopback = parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")
+        trusted_https = (parsed.scheme == "https" and bool(parsed.hostname)
+                         and trusted_https_origin == self.origin)
+        if (not (loopback or trusted_https) or parsed.username is not None
+                or parsed.password is not None or parsed.path not in ("/observe", "/observe/")
                 or parsed.query or parsed.fragment):
-            raise ValueError("Use the local HTTP Observe URL ending in /observe/")
+            raise ValueError("Use a loopback HTTP Observe URL or explicitly trust the matching HTTPS origin")
         if credentials.is_symlink() or not credentials.is_file() or credentials.stat().st_mode & 0o077:
             raise ValueError("Use the private operator-access.txt file created by Observe setup")
-        self.origin = f"{parsed.scheme}://{parsed.netloc}"
         self.client = request.build_opener(request.ProxyHandler({}), NoRedirect(),
                                             request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         login = "/observe/accounts/login/"
@@ -706,13 +716,74 @@ def terraform_topology(observe, state, network):
         kind = resource["type"]
         for instance in resource.get("instances", []):
             data = instance["attributes"]
-            if kind in ("google_compute_network", "google_compute_instance", "spaceship_dns_records"):
+            if kind in ("google_compute_network", "google_compute_instance", "google_compute_firewall",
+                        "spaceship_dns_records"):
                 continue
             name, kind_label, address, description, details = terraform_resource(kind, resource, data)
             node = add_system(observe, network, name=name[:39], address=address, description=description,
                               group="zone", resource_kind=kind_label, resource_details=details)
             references.setdefault(kind, []).append((name, node, data))
     return references
+
+
+def managed_resources(state, kind):
+    """Read the selected managed resource attributes from a saved state."""
+    return (instance["attributes"] for resource in state.get("resources", [])
+            if resource["mode"] == "managed" and resource["type"] == kind
+            for instance in resource.get("instances", []))
+
+
+def live_firewall_entries(source, profile, network, state, hosts):
+    """Read a live VPC and its monitored VM interfaces, keeping each named rule once."""
+    vpc = next((data for data in managed_resources(state, "google_compute_network")
+                if data["name"] == network.name), {})
+    project = profile.get("gcp_project") or vpc.get("project")
+    documents = [source.effective(project, network=network.name)]
+    interfaces = set()
+    for name in network.hosts:
+        if match := find_terraform_interface(state, hosts[name].get("ansible_host", name)):
+            instance, interface = match
+            if leaf(interface.get("network")) == network.name:
+                interfaces.add((instance["project"], instance["zone"], instance["name"], interface["name"]))
+    for vm_project, zone, instance, interface in sorted(interfaces):
+        documents.append(source.effective(vm_project, zone=zone, instance=instance, interface=interface))
+    return effective_firewall_entries(documents)
+
+
+def publish_firewalls(observe, profile, topology, network_hosts, state, hosts, interval):
+    """Replace complete per-VPC snapshots and retain the last one if polling fails."""
+    credential_file = credentials_path(profile, source_path)
+    source = GcpFirewallSource(credential_file) if credential_file else None
+    groups = {}
+    for network in topology:
+        if network.provider != "gcp" or not (state or source):
+            continue
+        parent = network_hosts[next(iter(network.hosts))][0]
+        key = "firewall-" + node_id(parent)
+        label = f"{network.name} firewall"
+        try:
+            if source:
+                entries = live_firewall_entries(source, profile, network, state, hosts)
+            else:
+                entries = [classic_firewall(data) for data in managed_resources(state, "google_compute_firewall")
+                           if leaf(data.get("network")) == network.name]
+            # Preserve line breaks through Observe's control-character-free row projection.
+            rows = [{**entry, "details": entry["details"].replace("\n", "\u2028")} for entry in entries]
+            payload = json.dumps(rows, separators=(",", ":"), ensure_ascii=False)
+            if (len(rows) > 50 or len(payload.encode()) > 32768
+                    or any(len(row["details"].encode()) > 4096 for row in rows)):
+                raise ValueError("The firewall snapshot exceeds the supported size")
+            node = observe.node(f"/networks/{node_id(parent)}/firewall")
+            observe.post(f"/observe/sources/networks/{node_id(parent)}/firewalls/{node_id(node)}/rules", entries=payload,
+                         captured_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"))
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as failure:
+            observe.status(key, label, "Needs attention", "Could not refresh firewall rules. Check the GCP project and read access.", interval)
+            report_failure(label, failure)
+        else:
+            origin = "GCP" if source else "saved configuration"
+            observe.status(key, label, "Ready", f"Read {len(entries)} configured rules from {origin}.", interval)
+            groups[parent] = node
+    return groups
 
 
 def sync_ssh_inventory(observe, node, scope, entries):
@@ -790,10 +861,7 @@ def addresses_for_name(name, records):
 
 def find_terraform_interface(state, address):
     """Match an inventory address to the public IP of a managed Compute Engine interface."""
-    instances = (instance["attributes"] for resource in state["resources"]
-                 if resource["mode"] == "managed" and resource["type"] == "google_compute_instance"
-                 for instance in resource.get("instances", []))
-    for instance in instances:
+    for instance in managed_resources(state, "google_compute_instance"):
         for interface in instance.get("network_interface", []):
             if any(config.get("nat_ip") == address for config in interface.get("access_config", [])):
                 return instance, interface
@@ -812,17 +880,12 @@ def vm_display_name(instance_name, inventory_name):
 
 def attach_terraform(observe, host, name, address, resources, matched_interface):
     """Connect a server to the subnet, address, and rules on its matched interface."""
-    instance, interface = matched_interface
-    tags = set(instance.get("tags") or [])
+    _, interface = matched_interface
     for resource_name, node, _ in resources.get("google_compute_subnetwork", []):
         if resource_name == interface.get("subnetwork", "").rsplit("/", 1)[-1]:
             observe.related(host, node, resource_name, f"Server {name}")
     for resource_name, node, data in resources.get("google_compute_address", []):
         if data.get("address") == address:
-            observe.related(host, node, resource_name, f"Server {name}")
-    for resource_name, node, data in resources.get("google_compute_firewall", []):
-        targets = set(data.get("target_tags") or [])
-        if data.get("network") == interface.get("network") and (not targets or targets & tags):
             observe.related(host, node, resource_name, f"Server {name}")
 
 
@@ -885,7 +948,7 @@ def synchronize(args, profile, seen, tracked_units, intervals=None, log_cursors=
     if log_cursors is None:
         log_cursors = {}
     interval = getattr(args, "interval", None)
-    observe = Observe(args.url, args.credentials_file)
+    observe = Observe.connect(args)
     try:
         hosts = inventory_hosts(profile)
         if unselected := intervals.keys() - hosts.keys():
@@ -901,6 +964,7 @@ def synchronize(args, profile, seen, tracked_units, intervals=None, log_cursors=
     network_roots = {node for node, _ in network_hosts.values()}
     gcp_network = next(iter(network_roots)) if state else None
     resources = terraform_topology(observe, state, gcp_network) if gcp_network else {}
+    firewalls = publish_firewalls(observe, profile, topology, network_hosts, state, hosts, interval)
     key_nodes = {network: add_system(observe, network, "ssh-keys", group="zone",
                                      resource_kind="ssh_keys", description="SSH key inventory")
                  for network in sorted(network_roots)}
@@ -927,6 +991,8 @@ def synchronize(args, profile, seen, tracked_units, intervals=None, log_cursors=
         destinations[address] = host
         if matched_interface:
             attach_terraform(observe, host, name, address, resources, matched_interface)
+        if network in firewalls:
+            observe.related(host, firewalls[network], "Firewall", f"Server {name}")
         try:
             sections = read_host(name, values, units, profile, tracked_units.get(name, ()), independent=independent)
         except (ValueError, OSError, subprocess.SubprocessError):
@@ -1047,7 +1113,7 @@ class ServicePoll:
         """Publish one service sample without refreshing topology or unrelated services."""
         node, variables = destination
         if self.observe is None:
-            self.observe = Observe(args.url, args.credentials_file)
+            self.observe = Observe.connect(args)
         container = self.target.removeprefix("container:") if self.target.startswith("container:") else None
         reserved = container_names(profile.get("containers", {}).get(self.host, {}))
         try:
@@ -1142,7 +1208,7 @@ def run_periodic(args, profile, intervals):
 def poll_sites(args, sites, observe=None):
     """Publish website checks from one reusable collector session."""
     if observe is None:
-        observe = Observe(args.url, args.credentials_file)
+        observe = Observe.connect(args)
     publish_sites(observe, sites)
     return observe
 
@@ -1175,7 +1241,7 @@ def preflight(args, profile, *, interactive=False):
     if profile.get("https_only"):
         if not sites:
             raise ValueError("Select at least one URL with --https-site")
-        observe = Observe(args.url, args.credentials_file)
+        observe = Observe.connect(args)
         observe.post("/observe/accounts/logout/")
         print("Observe sign-in verified.", flush=True)
         return {}
@@ -1199,7 +1265,7 @@ def preflight(args, profile, *, interactive=False):
             instance = match[0]["name"] if match else instance
             mismatch = " · no matching GCP interface" if state and not match else ""
             print(f"  {path} · {vm_display_name(instance, alias) if instance else alias} ({address}){mismatch}", flush=True)
-    observe = Observe(args.url, args.credentials_file)
+    observe = Observe.connect(args)
     observe.post("/observe/accounts/logout/")
     print("Observe sign-in verified.", flush=True)
     with ThreadPoolExecutor(max_workers=min(8, len(hosts))) as workers:
@@ -1246,6 +1312,8 @@ def main():
     parser.add_argument("--inventory", help="Ansible inventory path when discovery is ambiguous")
     parser.add_argument("--host-group", help="Ansible group to monitor")
     parser.add_argument("--terraform-state", help="Saved Terraform state with optional observe_networks output")
+    parser.add_argument("--gcp-project", help="GCP project for live firewall discovery without Terraform state")
+    parser.add_argument("--gcp-credentials", help="Private GCP service account JSON for read-only firewall discovery")
     parser.add_argument("--topology", help="Provider-neutral JSON network and host map")
     parser.add_argument("--network-name", help="Network name for inventory-only collection")
     parser.add_argument("--ssh-user", help="Override the selected hosts’ SSH account")
@@ -1255,7 +1323,8 @@ def main():
     parser.add_argument("--https-site", action="append", metavar="URL", help="Add an HTTPS site to monitor")
     parser.add_argument("--https-ca-file", help="Optional locally trusted CA certificate for monitored HTTPS sites")
     parser.add_argument("--https-only", action="store_true", default=None, help="Collect only HTTPS site checks")
-    parser.add_argument("--url", default="http://localhost:8789/observe/", help="Loopback Observe instance URL")
+    parser.add_argument("--url", default="http://localhost:8789/observe/", help="Observe instance URL")
+    parser.add_argument("--trusted-https-origin", help="Exact certificate-verified HTTPS origin for a remote Observe instance")
     parser.add_argument("--credentials-file", type=Path, required=True)
     parser.add_argument("--interval", type=int, help="Repeat every N seconds (minimum 60)")
     args = parser.parse_args()
@@ -1266,7 +1335,7 @@ def main():
         existing = args.profile or (args.configure if args.configure and args.configure.exists() else None)
         default_profile = root / "config/observe.json"
         overrides = {key: getattr(args, key) for key in ("inventory", "host_group", "terraform_state", "topology",
-                                                        "network_name", "dns_domain",
+                                                        "network_name", "dns_domain", "gcp_project", "gcp_credentials",
                                                         "spaceship_credentials")}
         overrides.update(ssh_user_override=args.ssh_user, ssh_identity_override=args.ssh_identity)
         overrides["https_only"] = args.https_only

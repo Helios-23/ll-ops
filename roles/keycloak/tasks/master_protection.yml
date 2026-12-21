@@ -1,0 +1,98 @@
+- name: Load the retained Keycloak operator credentials
+  ansible.builtin.slurp:
+    src: "{{ keycloak_directory }}/credentials.json"
+  register: keycloak_master_credentials
+  no_log: true
+
+- name: Authenticate the scoped master realm policy operator
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/realms/master/protocol/openid-connect/token"
+    method: POST
+    follow_redirects: none
+    body_format: form-urlencoded
+    body:
+      client_id: admin-cli
+      grant_type: password
+      username: "{{ keycloak_admin_user }}"
+      password: "{{ (keycloak_master_credentials.content | b64decode | from_json).admin_password }}"
+  register: keycloak_master_operator
+  check_mode: false
+  no_log: true
+
+- name: Read only the target master realm representation
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/admin/realms/master"
+    follow_redirects: none
+    headers:
+      Authorization: "Bearer {{ keycloak_master_operator.json.access_token }}"
+  register: keycloak_master_before
+  check_mode: false
+  no_log: true
+
+- name: Require the expected master realm and a bounded policy
+  ansible.builtin.assert:
+    that:
+      - keycloak_master_before.json.realm == 'master'
+      - >-
+        keycloak_master_brute_force_policy.keys() | sort ==
+        ['bruteForceProtected', 'bruteForceStrategy', 'failureFactor', 'maxDeltaTimeSeconds', 'maxFailureWaitSeconds',
+         'maxSecondaryAuthFailures', 'maxTemporaryLockouts', 'minimumQuickLoginWaitSeconds', 'permanentLockout',
+         'quickLoginCheckMilliSeconds', 'waitIncrementSeconds']
+      - keycloak_master_brute_force_policy.bruteForceProtected is true
+      - keycloak_master_brute_force_policy.permanentLockout is false
+      - keycloak_master_brute_force_policy.maxTemporaryLockouts == 0
+      - keycloak_master_brute_force_policy.maxSecondaryAuthFailures == 0
+      - keycloak_master_brute_force_policy.bruteForceStrategy == 'MULTIPLE'
+      - keycloak_master_brute_force_policy.failureFactor | int > 0
+      - keycloak_master_brute_force_policy.waitIncrementSeconds | int > 0
+      - keycloak_master_brute_force_policy.minimumQuickLoginWaitSeconds | int > 0
+      - keycloak_master_brute_force_policy.quickLoginCheckMilliSeconds | int > 0
+      - keycloak_master_brute_force_policy.minimumQuickLoginWaitSeconds <= keycloak_master_brute_force_policy.maxFailureWaitSeconds
+      - keycloak_master_brute_force_policy.maxFailureWaitSeconds < keycloak_master_brute_force_policy.maxDeltaTimeSeconds
+
+- name: Compare the retained master realm protection policy
+  ansible.builtin.set_fact:
+    keycloak_master_protection_current: >-
+      {{ keycloak_master_before.json | dict2items
+         | selectattr('key', 'in', keycloak_master_brute_force_policy.keys() | list) | items2dict }}
+
+- name: Report master realm protection plan
+  ansible.builtin.debug:
+    msg:
+      current: "{{ keycloak_master_protection_current }}"
+      desired: "{{ keycloak_master_brute_force_policy }}"
+  when: ansible_check_mode
+
+- name: Reconcile only the master realm brute-force settings
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/admin/realms/master"
+    method: PUT
+    follow_redirects: none
+    headers:
+      Authorization: "Bearer {{ keycloak_master_operator.json.access_token }}"
+    body_format: json
+    body: "{{ keycloak_master_brute_force_policy }}"
+    status_code: 204
+  when:
+    - not ansible_check_mode
+    - keycloak_master_protection_current != keycloak_master_brute_force_policy
+  changed_when: true
+  no_log: true
+  register: keycloak_master_protection_update
+
+- name: Read back the applied master realm protection
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/admin/realms/master"
+    follow_redirects: none
+    headers:
+      Authorization: "Bearer {{ keycloak_master_operator.json.access_token }}"
+  register: keycloak_master_after
+  until: >-
+    keycloak_master_after.json is defined and
+    (keycloak_master_after.json | dict2items
+     | selectattr('key', 'in', keycloak_master_brute_force_policy.keys() | list) | items2dict)
+    == keycloak_master_brute_force_policy
+  retries: 3
+  delay: 2
+  when: keycloak_master_protection_update is changed
+  no_log: true

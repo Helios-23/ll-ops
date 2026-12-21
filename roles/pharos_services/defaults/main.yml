@@ -8,5 +8,5 @@ pharos_clamav_seed_archive: "{{ playbook_dir }}/dist/service-images/clamav-signa
 pharos_services_images:
   - id: sha256:64ca916618842ba469ef38a501e6c2f42a68281c064c03749b0126c0fb085ce5
     archive: "{{ playbook_dir }}/dist/service-images/clamav-1.5.4.tar"
-  - id: sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+  - id: sha256:b3d2e424b5bb5cc8e197cafe68a13660db16d5c36d1f926df9346e98a3fe8718
     archive: "{{ playbook_dir }}/dist/service-images/postgres-16-alpine.tar"

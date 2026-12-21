@@ -56,6 +56,8 @@ class KeycloakRoleTests(unittest.TestCase):
             values = render_stack(directory)
             stack = yaml.safe_load((directory / 'compose.yml').read_text())
             database = stack['services']['database']
+            self.assertEqual(database['command'], ['postgres', '-c', 'password_encryption=scram-sha-256',
+                                                    '-c', 'scram_iterations=600000'])
             server = stack['services']['keycloak']
             self.assertEqual(database['mem_limit'], '512m')
             self.assertEqual(server['mem_limit'], '1536m')
@@ -64,9 +66,11 @@ class KeycloakRoleTests(unittest.TestCase):
             self.assertEqual(server['ports'], ['127.0.0.1:18443:8443'])
             for service in stack['services'].values():
                 self.assertEqual(service['pull_policy'], 'never')
-                self.assertIn('@sha256:', service['image'])
+                self.assertRegex(service['image'], r'^(?:.+@)?sha256:[a-f0-9]{64}$')
             self.assertEqual(server['depends_on']['database']['condition'], 'service_healthy')
             self.assertIn('KC_BOOTSTRAP_ADMIN_USERNAME=ll-admin', (directory / 'keycloak.env').read_text())
+            self.assertIn('KC_DB_URL=jdbc:postgresql://database:5432/keycloak?scramMaxIterations=600000',
+                          (directory / 'keycloak.env').read_text())
             self.assertNotIn(values['keycloak_credentials']['admin_password'],
                              (directory / 'postgres.env').read_text())
             unit = (directory / 'keycloak.service').read_text()

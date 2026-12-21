@@ -1,0 +1,6 @@
+- name: Release the acquired Pharos deployment lock
+  ansible.builtin.command:
+    argv: [rmdir, /run/lock/pharos-deploy]
+  when:
+    - not ansible_check_mode
+    - pharos_deployment_lock.rc | default(1) == 0

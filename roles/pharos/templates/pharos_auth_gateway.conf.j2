@@ -21,6 +21,8 @@
         access_log off;
         proxy_hide_header Strict-Transport-Security;
         add_header Strict-Transport-Security "{{ pharos_hsts }}" always;
+        add_header Content-Security-Policy $pharos_shared_csp always;
+        add_header Content-Security-Policy $pharos_docs_framing always;
         add_header Cache-Control "no-store" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header X-Content-Type-Options "nosniff" always;
@@ -29,6 +31,8 @@
     # An invalid or expired browser flow must return to Proof instead of the realm home.
     location @proof_sign_in_retry {
         add_header Strict-Transport-Security "{{ pharos_hsts }}" always;
+        add_header Content-Security-Policy $pharos_shared_csp always;
+        add_header Content-Security-Policy $pharos_docs_framing always;
         add_header Cache-Control "no-store" always;
         add_header Referrer-Policy "no-referrer" always;
         return 303 "/proof/?sign-in=retry#reviewer-setup";
@@ -67,6 +71,8 @@
         access_log off;
         proxy_hide_header Strict-Transport-Security;
         add_header Strict-Transport-Security "{{ pharos_hsts }}" always;
+        add_header Content-Security-Policy $pharos_shared_csp always;
+        add_header Content-Security-Policy $pharos_docs_framing always;
         add_header Cache-Control "no-store" always;
         add_header Referrer-Policy "no-referrer" always;
     }

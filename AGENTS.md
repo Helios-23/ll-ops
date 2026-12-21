@@ -67,10 +67,11 @@ When work under `ops/` changes the repo, always return one concise commit messag
 
 ## Mandatory QA Deployment Gate
 
-- Do not run a QA or production deployment until the final local source and generated package have passed the Pharos local green gate.
-- The gate must run before the apply step: non-release compile/check and targeted tests, a fresh native runtime validation in an isolated temp tree, and the relevant health/readiness and authenticated smoke checks.
-- For a cross-platform runtime package, validate the exact local target package and verify its binary/package identity before installing it remotely. A successful Ansible package transfer is not validation.
-- Any `502`, failed service startup, contract/ownership error, or relevant smoke failure blocks deployment. If local validation cannot run, stop and report it instead of applying remotely.
+- Require the Pharos local green gate before deploying any new or changed runtime package or app bundle to QA or production.
+- For a configuration-only redeploy, verify that the runtime package or app bundle matches the checksum of the artifact already deployed. Reuse its prior validation and never rebuild or retest the artifact locally. Check the changed configuration and verify service health and affected behavior after redeployment. Apply the full local gate if configuration changes any packaged bytes.
+- For a new or changed artifact, run the non-release compile/check and targeted tests, fresh native runtime validation in an isolated temp tree, and the relevant health/readiness and authenticated smoke checks before apply.
+- For a new or changed cross-platform runtime package, validate the exact local target package and verify its binary/package identity before installing it remotely. A successful Ansible package transfer is not validation.
+- Any `502`, failed service startup, contract/ownership error, or relevant smoke failure blocks deployment. If required local validation cannot run, stop and report it instead of applying remotely.
 
 ## Mandatory Scope Discipline
 
@@ -122,3 +123,11 @@ Preferred pattern:
       {{ line }}
       {% endfor %}
 ```
+
+## Shared web0 QA deployment coordinator
+
+All chats must submit committed Proof fixes to the shared coordinator rather than deploy their own app or runtime snapshot. Use python3 bin/pharos_qa_coordinator.py submit --repo <pharos-checkout> --revision <commit>. The queue and lock live in the ops Git common directory, shared by all worktrees. Use one dedicated integration branch with consolidate --repo <integration-checkout>, build and validate that consolidated revision locally, then deploy --batch <id> --kind app or runtime --vars <json> --validation <json>. The green report must name the exact source_revision and archive_sha256 or package_sha256. Never bypass the coordinator guard, use direct SSH promotion, or deploy an older checkout to clear a guard failure. Runtime-only batches preserve installed app bundles. Fix conflicts and rerun local validation before attempting a new batch. Submission remains available while another batch deploys; later commits remain queued for the next batch.
+
+Do not finish a fix at queue submission alone. The chat holding the integration/deployment lane must drain remaining queued fixes in subsequent validated batches; submitting chats monitor coordinator status until their own commit is included in the deployed revision. A busy coordinator means wait and retry, never deploy independently.
+
+A consolidated batch owns the integration lane through its build, validation and deployment. Do not build or mutate that integration checkout from another chat. If the owner must change source, use abandon --batch <id> --reason <explanation>, commit the fix, then consolidate and validate again. Never abandon another chat’s batch to bypass a busy lane.

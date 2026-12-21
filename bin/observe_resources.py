@@ -1,5 +1,6 @@
 """Project non-secret Terraform resource and SSH inventory fields for Observe."""
 
+import hashlib
 import re
 
 from observe_ssh_snapshot import KEY_TYPES, utc_date
@@ -28,26 +29,83 @@ def summarize(properties):
     return "\n".join(lines).encode()[:4096].decode(errors="ignore")
 
 
-def firewall_rules(rules):
-    """Render Terraform rule protocol and port ranges."""
-    return [f"{rule['protocol']} {' '.join(str(port) for port in rule.get('ports') or [])}".strip()
-            for rule in rules or []]
+def firewall_entry(name, key, data, actions, selectors, policy=""):
+    """Keep each action and protocol/port tuple visible under its cloud rule name."""
+    matching = [(label, value) for label, value in selectors if value]
+    conditions = "   ".join(f"{label}: {property_text(value)}" for label, value in matching)
+    lines = []
+    for action, clauses in actions:
+        if not clauses:
+            continue
+        lines.append(f"{action}:")
+        for clause in clauses:
+            protocol = clause.get("IPProtocol") or clause.get("ipProtocol") or clause.get("protocol")
+            protocols_and_ports = " ".join(str(item) for item in (protocol, *(clause.get("ports") or [])) if item)
+            item = f"Port  {protocols_and_ports}" if protocols_and_ports else "All protocols"
+            lines.append("   ".join(part for part in (item, conditions) if part))
+    priority = int(data.get("priority", 1000))
+    labels = [("Direction", data.get("direction")), ("Priority", priority),
+              ("Disabled", data.get("disabled")), ("Policy", policy),
+              ("Target tags", data.get("targetTags", data.get("target_tags"))),
+              ("Target service accounts", data.get("targetServiceAccounts", data.get("target_service_accounts"))),
+              ("Target secure tags", [tag["name"] for tag in data.get("targetSecureTags", [])]),
+              ("Logging", bool((data.get("logConfig") or {}).get("enable") or data.get("enableLogging")
+                               or data.get("log_config") or data.get("enable_logging")))]
+    if not lines:
+        lines.extend(f"{label}: {property_text(value)}" for label, value in matching)
+    details = "\n".join((*lines, summarize(labels)))
+    if len(details.encode()) > 4096 or len(name.encode()) > 100 or priority < 0:
+        raise ValueError("A GCP firewall rule exceeds Observe's display limit")
+    identity = hashlib.sha256(key.encode()).hexdigest()[:32]
+    return {"identity": identity, "name": name, "order": f"{priority:010d}", "details": details}
+
+
+def classic_firewall(data):
+    """Project a VPC rule from Compute Engine or the equivalent offline Terraform shape."""
+    selectors = [
+        ("Source ranges", data.get("sourceRanges", data.get("source_ranges"))),
+        ("Destination ranges", data.get("destinationRanges", data.get("destination_ranges"))),
+        ("Source tags", data.get("sourceTags", data.get("source_tags"))),
+        ("Source service accounts", data.get("sourceServiceAccounts", data.get("source_service_accounts"))),
+    ]
+    actions = [("Allow", data.get("allowed", data.get("allow"))), ("Deny", data.get("denied", data.get("deny")))]
+    return firewall_entry(data["name"], f"vpc/{data['name']}", data, actions, selectors)
+
+
+def policy_firewall(policy, data):
+    """Project an attached hierarchical, global or regional policy entry."""
+    match = data.get("match") or {}
+    priority = int(data["priority"])
+    policy_name = policy.get("shortName") or policy.get("displayName") or policy["name"]
+    name = data.get("ruleName") or f"{policy_name} · {priority}"
+    action = data["action"].replace("_", " ").capitalize()
+    selectors = [
+        ("Source ranges", match.get("srcIpRanges")), ("Destination ranges", match.get("destIpRanges")),
+        ("Source secure tags", [tag["name"] for tag in match.get("srcSecureTags", [])]),
+        ("Source address groups", match.get("srcAddressGroups")),
+        ("Destination address groups", match.get("destAddressGroups")),
+        ("Source hostnames", match.get("srcFqdns")), ("Destination hostnames", match.get("destFqdns")),
+        ("Source regions", match.get("srcRegionCodes")), ("Destination regions", match.get("destRegionCodes")),
+        ("Source threat lists", match.get("srcThreatIntelligences")),
+        ("Destination threat lists", match.get("destThreatIntelligences")),
+    ]
+    key = f"policy/{policy.get('type')}/{policy.get('name') or policy_name}/{priority}"
+    return firewall_entry(name, key, data, [(action, match.get("layer4Configs") or [{}])], selectors, policy_name)
+
+
+def effective_firewall_entries(documents):
+    """Merge rule definitions by identity across the VPC and its monitored interfaces."""
+    entries = {}
+    for document in documents:
+        rules = [classic_firewall(rule) for rule in document.get("firewalls", [])]
+        for policy in document.get("firewallPolicys", []):
+            rules.extend(policy_firewall(policy, rule) for rule in policy.get("rules", []))
+        entries.update((rule["identity"], rule) for rule in rules)
+    return list(entries.values())
 
 
 def terraform_resource(kind, resource, data):
     """Return the label, type, address, and allowed details for a zone resource."""
-    if kind == "google_compute_firewall":
-        details = [
-            ("Direction", data.get("direction")), ("Priority", data.get("priority")),
-            ("Disabled", data.get("disabled")), ("Network", leaf(data.get("network"))),
-            ("Source ranges", data.get("source_ranges")), ("Destination ranges", data.get("destination_ranges")),
-            ("Source tags", data.get("source_tags")), ("Target tags", data.get("target_tags")),
-            ("Source service accounts", data.get("source_service_accounts")),
-            ("Target service accounts", data.get("target_service_accounts")),
-            ("Allow", firewall_rules(data.get("allow"))), ("Deny", firewall_rules(data.get("deny"))),
-            ("Logging", bool(data.get("log_config") or data.get("enable_logging"))),
-        ]
-        return data["name"], "firewall", "", "Terraform firewall rule", summarize(details)
     if kind == "google_compute_subnetwork":
         details = [
             ("Primary CIDR", data.get("ip_cidr_range")), ("Gateway", data.get("gateway_address")),

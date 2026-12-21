@@ -3,6 +3,7 @@ services:
   database:
     image: {{ pharos_services_images[1].id }}
     pull_policy: never
+    command: [postgres, -c, password_encryption=scram-sha-256, -c, scram_iterations=600000]
     user: "70:70"
     read_only: true
     restart: unless-stopped

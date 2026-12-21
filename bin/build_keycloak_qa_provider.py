@@ -18,11 +18,13 @@ def build(lib, javac, output):
     main = lib / 'lib/main'
     if sha256((main / SERVICES).read_bytes()).hexdigest() != SERVICES_SHA256:
         raise ValueError('The local Keycloak service library differs from the reviewed version.')
-    source, = (PROVIDER / 'src').rglob('*.java')
+    sources = sorted((PROVIDER / 'src').rglob('*.java'))
+    if not sources:
+        raise ValueError('The QA provider has no source files.')
     with TemporaryDirectory(prefix='keycloak-qa-provider-', dir=output.parent) as temporary:
         classes = Path(temporary)
         subprocess.run([javac, '--release', '21', '-g:none', '-Xlint:all', '-Werror',
-                        '-classpath', str(main / '*'), '-d', str(classes), str(source)], check=True)
+                        '-classpath', str(main / '*'), '-d', str(classes), *map(str, sources)], check=True)
         archive_path = classes / output.name
         resources = PROVIDER / 'resources'
         with ZipFile(archive_path, 'w') as archive:

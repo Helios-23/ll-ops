@@ -1,0 +1,20 @@
+{% if domain.observe_preview | default(false) %}
+    location = /observe { return 301 /observe/; }
+    location = /observe/ {
+        root {{ pharos_observe_preview_root }};
+        try_files /observe/index.html =404;
+        default_type text/html;
+        add_header Content-Security-Policy $pharos_shared_csp always;
+        add_header Strict-Transport-Security "{{ pharos_hsts }}" always;
+        add_header Content-Security-Policy "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    }
+    location ^~ /observe/ { return 404; }
+{% elif domain.observe_preview_origin is defined %}
+    location = /observe { return 301 {{ domain.observe_preview_origin }}/observe/; }
+    location = /observe/ { return 301 {{ domain.observe_preview_origin }}/observe/; }
+    location ^~ /observe/ { return 404; }
+    location = /static/img/pharos-observe.webp { return 301 {{ domain.observe_preview_origin }}/static/img/pharos-observe.webp; }
+{% else %}
+    location = /static/img/pharos-observe.webp { return 404; }
+{% endif %}

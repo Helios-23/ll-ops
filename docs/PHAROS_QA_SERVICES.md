@@ -22,12 +22,14 @@ Run from `ops/`. Images must already exist locally; these commands do not pull i
 ```sh
 mkdir -p dist/service-images
 docker image save sha256:64ca916618842ba469ef38a501e6c2f42a68281c064c03749b0126c0fb085ce5 -o dist/service-images/clamav-1.5.4.tar
-docker image save sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777 -o dist/service-images/postgres-16-alpine.tar
+docker image save sha256:b3d2e424b5bb5cc8e197cafe68a13660db16d5c36d1f926df9346e98a3fe8718 -o dist/service-images/postgres-16-alpine.tar
 tar -C ../pharos/.local/services/clamav/database -czf dist/service-images/clamav-signatures.tar.gz .
 apb pharos_services.yml -l web0
 ```
 
 The exact reviewed image IDs are pinned in the role defaults. Apply checks those identities after loading missing images and never pulls. Source signatures come from the existing local ClamAV service; validate its signature age and clean/EICAR controls before staging. Only an empty remote signature store is seeded, preserving the target directory's private permissions. FreshClam remains enabled for official updates and existing signature data is never overwritten by a replayed seed.
+
+The same digest-pinned PostgreSQL image is used by Pharos and the QA issuer. It keeps PostgreSQL 16.14 and includes Alpine Kerberos libraries 1.22.4-r0. Roll out database image changes one service at a time and verify SQL readiness, the data mount, and dependent application health before retiring the previous image.
 
 ## Apply and checks
 
@@ -38,6 +40,8 @@ apb pharos_services.yml -l web0 -e pharos_services_apply=true
 ```
 
 The role validates Compose files, starts only the two dedicated projects and requires health before continuing. The canonical scanner check verifies PONG, current signatures, clean input, EICAR rejection and persistent scan/update logs. PostgreSQL receives a local authenticated readiness query. Reapplying preserves credentials and database contents and does not recreate healthy unchanged services. Missing credentials alongside existing PostgreSQL data fail closed rather than replacing the password.
+
+Both QA PostgreSQL services configure SCRAM-SHA-256 with 600,000 iterations for new passwords. Existing role passwords require a separate password reset to adopt those parameters. `bin/qa_password_storage.py` inventories the two dedicated QA stores and checks the existing host-held passwords over fresh TCP connections. Its default mode reports the plan. Apply requires the exact locally validated runtime hash through `--validated-runtime-sha256` and an active Keycloak JDBC URL with `scramMaxIterations=600000`. Deploy and validate those compatible clients before using `--apply`; the upstream Rust and JDBC defaults reject larger counts. Apply reloads the settings, re-sets stale role passwords without changing their values, verifies every password-bearing role, and checks fresh authentication through the native runtime. A failed client check restores the previous database profiles. The helper refuses unexpected roles and parameter downgrades. Run it as root on the QA host. The database maintenance itself does not restart services or change database contents.
 
 Scanner configuration comes directly from the sibling Pharos checkout. The QA overlay selects the verified image ID and resource ceiling. The containers have read-only roots, dropped capabilities, no-new-privileges and bounded temporary files/logs. Neither service mounts uploaded content or the Docker socket.
 

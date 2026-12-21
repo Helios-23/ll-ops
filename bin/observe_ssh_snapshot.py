@@ -107,8 +107,9 @@ def key_fingerprint(algorithm, encoded):
 
 
 def snapshot(lines, created, used):
-    """Return only key algorithms and observed dates for up to 60 installed entries."""
+    """Return key algorithms and dates for up to 60 distinct installed keys."""
     rows = []
+    seen = set()
     candidates = 0
     for line in lines.splitlines():
         algorithm, encoded = key_fields(line)
@@ -116,7 +117,9 @@ def snapshot(lines, created, used):
             continue
         candidates += 1
         fingerprint = key_fingerprint(algorithm, encoded)
-        if fingerprint:
+        identity = (algorithm, fingerprint)
+        if fingerprint and identity not in seen:
+            seen.add(identity)
             rows.append({"key_type": algorithm, "created_on": utc_date(created.get(fingerprint)),
                          "last_used_on": used.get(fingerprint, "")})
         if len(rows) == 60:

@@ -2,6 +2,7 @@
   "inventory": "inventory/logicallight",
   "host_group": "prod_web",
   "terraform_state": "tf/terraform.tfstate",
+  "gcp_credentials": "keys/tf/terraform-key.json",
   "ssh_user": "devops",
   "ssh_identity": "~/.ssh/devops.llight.io",
   "services": {

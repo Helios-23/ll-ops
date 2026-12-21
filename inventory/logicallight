@@ -7,6 +7,6 @@ local ansible_connection=local
 ## Production AI
 [prod_ai]
 
-## Production Web
-[prod_web]
+## QA Web
+[qa_web]
 web0            ansible_host=34.169.129.168      host_name=pharos01

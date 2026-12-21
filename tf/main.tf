@@ -46,6 +46,38 @@ locals {
         name    = "access"
         ttl     = var.dns_ttl
         address = local.pharos_public_ipv4
+      },
+      {
+        type  = "TXT"
+        name  = "@"
+        ttl   = var.dns_ttl
+        value = "v=spf1 include:spf.improvmx.com ~all"
+      },
+      {
+        type  = "TXT"
+        name  = "@"
+        ttl   = 1800
+        value = "brevo-code:96c3df389e122fa03f2a0124b1257fd5"
+      },
+      {
+        type  = "TXT"
+        name  = "_dmarc"
+        ttl   = 1800
+        value = "v=DMARC1; p=none; rua=mailto:rua@dmarc.brevo.com"
+      }
+    ],
+    [
+      for name, target in {
+        "brevo1._domainkey" = "b1.llight-io.dkim.brevo.com"
+        "brevo2._domainkey" = "b2.llight-io.dkim.brevo.com"
+        "img.mail"          = "mail-llight-io.img.brand.brevosend.com"
+        "mail"              = "mail-llight-io.brand.brevosend.com"
+        "r.mail"            = "mail-llight-io.r.brand.brevosend.com"
+        } : {
+        type  = "CNAME"
+        name  = name
+        ttl   = 1800
+        cname = target
       }
     ]
   )

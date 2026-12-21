@@ -2,11 +2,30 @@
   ansible.builtin.assert:
     that:
       - fqdn is defined
-      - smtp_server is defined
-      - smtp_mail_from is defined
-      - smtp_login is defined
-      - smtp_pass is defined
+      - not (pharos_deploy_configure_smtp | default(true) | bool) or smtp_server is defined
+      - not (pharos_deploy_configure_smtp | default(true) | bool) or smtp_mail_from is defined
+      - not (pharos_deploy_configure_smtp | default(true) | bool) or smtp_login is defined
+      - not (pharos_deploy_configure_smtp | default(true) | bool) or smtp_pass is defined
   no_log: true
+
+- name: Require the shared QA deployment coordinator for runtime promotion
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ playbook_dir }}/bin/pharos_qa_coordinator.py"
+      - guard
+      - --kind
+      - runtime
+      - --artifact
+      - "{{ pharos_deploy_package_src | default('') }}"
+  environment:
+    PHAROS_QA_COORDINATOR_LEASE: "{{ lookup('env', 'PHAROS_QA_COORDINATOR_LEASE') }}"
+    PHAROS_QA_COORDINATOR_STATE: "{{ lookup('env', 'PHAROS_QA_COORDINATOR_STATE') }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  when: inventory_hostname == 'web0'
+
 
 - name: Resolve Pharos package source from build output
   set_fact:
@@ -50,10 +69,79 @@
       explicitly.
   when: pharos_deploy_package_src == ""
 
+- name: Measure the locally validated runtime package before staging
+  ansible.builtin.stat:
+    path: "{{ pharos_deploy_package_src }}"
+    checksum_algorithm: sha256
+    follow: true
+  delegate_to: localhost
+  become: false
+  register: pharos_deploy_package_identity
+
+- name: Require a readable package identity
+  ansible.builtin.assert:
+    that:
+      - pharos_deploy_package_identity.stat.isreg | default(false)
+      - pharos_deploy_package_identity.stat.checksum | default('') is match('^[a-f0-9]{64}$')
+    quiet: true
+
+- name: Name the runtime package by content so same-version builds stay distinct
+  ansible.builtin.set_fact:
+    pharos_deploy_package_name: "pharos-{{ pharos_deploy_package_identity.stat.checksum }}.deb"
+
 - name: Stage Pharos runtime package in ll_repo
   vars:
     ll_repo_artifact_src: "{{ pharos_deploy_package_src }}"
+    ll_repo_artifact_name: "{{ pharos_deploy_package_name }}"
   import_role: { name: ll_repo }
+
+- name: Read the last verified runtime package state
+  ansible.builtin.stat:
+    path: "{{ pharos_deploy_retention_state }}"
+    follow: false
+  register: pharos_deploy_state_file
+
+- name: Require a regular managed runtime state file when present
+  ansible.builtin.assert:
+    that: pharos_deploy_state_file.stat.isreg | default(false)
+    quiet: true
+  when: pharos_deploy_state_file.stat.exists
+
+- name: Read the current and previous verified runtime package names
+  ansible.builtin.slurp:
+    path: "{{ pharos_deploy_retention_state }}"
+  register: pharos_deploy_state_raw
+  when: pharos_deploy_state_file.stat.exists
+
+- name: Resolve verified incumbent and rollback package identities
+  ansible.builtin.set_fact:
+    pharos_deploy_retained: >-
+      {{ (pharos_deploy_state_raw.content | b64decode | from_json)
+         if pharos_deploy_state_file.stat.exists else {'current': '', 'previous': ''} }}
+
+- name: Validate that runtime retention names stay inside the Pharos package family
+  ansible.builtin.assert:
+    that: item == '' or item is match('^pharos-[a-f0-9]{64}[.]deb$')
+    quiet: true
+  loop: "{{ [pharos_deploy_retained.current, pharos_deploy_retained.previous] }}"
+
+- name: Verify the staged runtime and the retained rollback packages by checksum
+  ansible.builtin.stat:
+    path: "{{ ll_repo }}/{{ item }}"
+    follow: false
+    checksum_algorithm: sha256
+  loop: "{{ [pharos_deploy_package_name, pharos_deploy_retained.current, pharos_deploy_retained.previous] | reject('equalto', '') | unique | list }}"
+  register: pharos_deploy_release_files
+
+- name: Require every pinned runtime package to match its content identity
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - item.stat.checksum | default('') == item.item[7:-4]
+    quiet: true
+  loop: "{{ pharos_deploy_release_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"
 
 - name: Ensure Pharos systemd override directory exists
   ansible.builtin.file:
@@ -79,6 +167,28 @@
 - name: Read existing services before runtime package installation
   ansible.builtin.service_facts:
 
+- name: Prepare the disposable app preservation archive before stopping services
+  when: pharos_deploy_preserve_existing_apps | bool
+  block:
+    - name: Allocate private app preservation staging
+      ansible.builtin.tempfile:
+        state: directory
+        path: /srv/pharos
+        prefix: .runtime-preserve-
+      register: pharos_deploy_preservation
+    - name: Retain existing app files before dpkg excludes formerly owned paths
+      ansible.builtin.command:
+        argv: [tar, -C, /srv/pharos/apps, -czpf, "{{ pharos_deploy_preservation.path }}/apps.tar.gz", .]
+  rescue:
+    - name: Remove this incomplete archive while the runtime is still running
+      ansible.builtin.file:
+        path: "{{ pharos_deploy_preservation.path }}"
+        state: absent
+      when: pharos_deploy_preservation.path is defined
+    - name: Abort the rollout without stopping services
+      ansible.builtin.fail:
+        msg: The installed app bundles could not be archived for runtime package installation.
+
 - name: Stop existing Pharos services before runtime package installation
   ansible.builtin.systemd:
     name: "{{ item }}"
@@ -86,25 +196,12 @@
   loop: "{{ pharos_deploy_services | reverse | list }}"
   when: item in ansible_facts.services
 
-- name: Allocate private app preservation staging
-  ansible.builtin.tempfile:
-    state: directory
-    path: /srv/pharos
-    prefix: .runtime-preserve-
-  register: pharos_deploy_preservation
-  when: pharos_deploy_preserve_existing_apps | bool
-
-- name: Retain existing app files before dpkg excludes formerly owned paths
-  ansible.builtin.command:
-    argv: [tar, -C, /srv/pharos/apps, -cpf, "{{ pharos_deploy_preservation.path }}/apps.tar", .]
-  when: pharos_deploy_preserve_existing_apps | bool
-
 - name: Install runtime with app preservation restored on success or failure
   block:
     - name: Install Pharos package from staged repository
       shell: |
         set -e
-        deb="{{ ll_repo }}/{{ pharos_deploy_package_src | basename }}"
+        deb="{{ ll_repo }}/{{ pharos_deploy_package_name }}"
         dpkg_path_args=""
         if [ "{{ pharos_deploy_preserve_existing_apps | bool | ternary('1', '0') }}" = "1" ]; then
           dpkg_path_args="$dpkg_path_args --path-exclude=/srv/pharos/apps/*"
@@ -121,7 +218,7 @@
   always:
     - name: Restore preserved app files after package installation
       ansible.builtin.unarchive:
-        src: "{{ pharos_deploy_preservation.path }}/apps.tar"
+        src: "{{ pharos_deploy_preservation.path }}/apps.tar.gz"
         dest: /srv/pharos/apps
         remote_src: true
       when: pharos_deploy_preserve_existing_apps | bool
@@ -132,24 +229,27 @@
         state: absent
       when: pharos_deploy_preserve_existing_apps | bool
 
-- name: Update configuration to enalble smtp email
-  ansible.builtin.lineinfile:
-    path: /etc/pharos/{{ item.fname }}
-    regexp: "{{ item.regexp }}"
-    line: "{{ item.new_line }}"
-    state: present
-  loop:
-    - { fname: 'pharos.conf', regexp: '^#?\s*base_url=app.example.com', new_line: 'base_url={{ fqdn }}' }
-    - { fname: 'pharos.conf', regexp: '^#?\s*smtp_server=<your_smtp_server>', new_line: 'smtp_server={{ smtp_server }}' }
-    - { fname: 'pharos.conf', regexp: '^#?\s*smtp_port=587', new_line: 'smtp_port=587' }
-    - { fname: 'pharos.conf', regexp: '^#?\s*smtp_mail_from=noreply@example.com', new_line: 'smtp_mail_from={{ smtp_mail_from }}' }
-    - { fname: 'pharos.conf', regexp: '^#?\s*smtp_login=<your_smtp_login>', new_line: 'smtp_login={{ smtp_login }}' }
-    - { fname: 'pharos.conf', regexp: '^#?\s*smtp_pass=PHAROS_SMTP_PASS', new_line: 'smtp_pass=PHAROS_SMTP_PASS' }
-    - { fname: 'pharos.conf', regexp: '^#?\s*smtp_encryption=STARTTLS', new_line: 'smtp_encryption=STARTTLS' }
-    - { fname: 'pharos.conf', regexp: '^#?\s*smtp_timeout_seconds=15', new_line: 'smtp_timeout_seconds=15' }
-    - { fname: 'pharos.conf', regexp: '^#?\s*smtp_max_message_bytes=1048576', new_line: 'smtp_max_message_bytes=1048576' }
-    - { fname: 'pharos.env', regexp: 'PHAROS_SMTP_PASS=', new_line: 'PHAROS_SMTP_PASS={{ smtp_pass }}' }
-  no_log: true
+- name: Configure SMTP only when requested
+  when: pharos_deploy_configure_smtp | default(true) | bool
+  block:
+    - name: Update configuration to enalble smtp email
+      ansible.builtin.lineinfile:
+        path: /etc/pharos/{{ item.fname }}
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.new_line }}"
+        state: present
+      loop:
+        - { fname: 'pharos.conf', regexp: '^#?\s*base_url=app.example.com', new_line: 'base_url={{ fqdn }}' }
+        - { fname: 'pharos.conf', regexp: '^#?\s*smtp_server=<your_smtp_server>', new_line: 'smtp_server={{ smtp_server }}' }
+        - { fname: 'pharos.conf', regexp: '^#?\s*smtp_port=587', new_line: 'smtp_port=587' }
+        - { fname: 'pharos.conf', regexp: '^#?\s*smtp_mail_from=noreply@example.com', new_line: 'smtp_mail_from={{ smtp_mail_from }}' }
+        - { fname: 'pharos.conf', regexp: '^#?\s*smtp_login=<your_smtp_login>', new_line: 'smtp_login={{ smtp_login }}' }
+        - { fname: 'pharos.conf', regexp: '^#?\s*smtp_pass=PHAROS_SMTP_PASS', new_line: 'smtp_pass=PHAROS_SMTP_PASS' }
+        - { fname: 'pharos.conf', regexp: '^#?\s*smtp_encryption=STARTTLS', new_line: 'smtp_encryption=STARTTLS' }
+        - { fname: 'pharos.conf', regexp: '^#?\s*smtp_timeout_seconds=15', new_line: 'smtp_timeout_seconds=15' }
+        - { fname: 'pharos.conf', regexp: '^#?\s*smtp_max_message_bytes=1048576', new_line: 'smtp_max_message_bytes=1048576' }
+        - { fname: 'pharos.env', regexp: 'PHAROS_SMTP_PASS=', new_line: 'PHAROS_SMTP_PASS={{ smtp_pass }}' }
+      no_log: true
 
 - name: Restrict Pharos environment secrets to the service account
   ansible.builtin.file:
@@ -283,11 +383,47 @@
     - item.skipped is not defined or not item.skipped
   notify: Restart Pharos services
 
-- name: Prune older Pharos runtime packages
-  vars:
-    ll_repo_type: pack
-    ll_repo_keep: 2
-  import_role:
+- name: Restart the runtime before rotating its retained packages
+  ansible.builtin.meta: flush_handlers
+
+- name: Verify the runtime before rotating its retained packages
+  ansible.builtin.import_role:
     name: ll_repo
-    tasks_from: prune
-  when: pharos_deploy_install is succeeded
+    tasks_from: ready.yml
+
+- name: Keep the rollback unchanged when reinstalling identical package bytes
+  ansible.builtin.set_fact:
+    pharos_deploy_rollback: >-
+      {{ pharos_deploy_retained.previous if pharos_deploy_retained.current == pharos_deploy_package_name
+         else pharos_deploy_retained.current }}
+
+- name: Publish the verified current package and its one rollback
+  ansible.builtin.copy:
+    dest: "{{ pharos_deploy_retention_state }}"
+    content: "{{ {'current': pharos_deploy_package_name, 'previous': pharos_deploy_rollback} | to_nice_json }}\n"
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: Prune superseded managed Pharos runtime packages
+  vars:
+    pharos_retention_root: "{{ ll_repo }}"
+    pharos_retention_pattern: >-
+      {{ '^pharos-[a-f0-9]{64}[.]deb$' if not pharos_deploy_rollback else
+         '^pharos(-[a-f0-9]{64}|_[0-9][A-Za-z0-9.+~_-]*_[a-z0-9]+)[.]deb$' }}
+    pharos_retention_keep: "{{ [pharos_deploy_package_name, pharos_deploy_rollback] }}"
+  ansible.builtin.import_role:
+    name: ll_repo
+    tasks_from: prune.yml
+
+- name: Clear abandoned runtime-owned app preservation staging after readiness
+  vars:
+    pharos_retention_root: /srv/pharos
+    pharos_retention_pattern: '^\.runtime-preserve-[A-Za-z0-9_]+$'
+    pharos_retention_type: directory
+    pharos_retention_hidden: true
+    pharos_retention_keep: []
+  ansible.builtin.import_role:
+    name: ll_repo
+    tasks_from: prune.yml
+  when: pharos_deploy_preserve_existing_apps | bool

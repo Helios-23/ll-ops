@@ -3,8 +3,6 @@ pharos_deploy_package_src: ""
 # ll_repo_type values: pack (runtime/services) | app (apps under services).
 # Pharos deb is a runtime/service artifact, so type is pack.
 ll_repo_type: pack
-# Define how many versions to keep; minimum 2 (current + previous for rollback).
-ll_repo_keep: 2
 # Note: ll_repo is always usable as the artifact copy destination and as
 #       the install source base on the target host (<ll_repo>/<basename>).
 
@@ -21,12 +19,14 @@ pharos_deploy_runtime_environment_files: []
 # defines in the build play. The deploy role runs in a separate play
 # (hosts: web0) so it does not inherit pharos_build's defaults, and is
 # therefore redeclared here. If the build layout changes, update both
-# files. The deploy role always installs pharos_*.deb because that is
-# the runtime contract with dpkg; the build role's broader artifact
-# patterns (.rpm, .apk, .tar.gz, etc.) intentionally coexist with this.
+# files. Select a Debian runtime package from the controller output and
+# stage a content-addressed copy on the target.
 pharos_build_repo_dir: "{{ playbook_dir }}/../pharos"
 pharos_build_package_dir: "{{ pharos_build_repo_dir }}/dist/packages"
 pharos_deploy_package_glob: "pharos_*.deb"
+pharos_deploy_retention_state: "{{ ll_repo_dir }}/pack/.pharos-rollout.json"
 # When true, preserve app bundles and disable maintainer-script app migrations and database ownership changes.
 # Use this for server-only QA updates where app bundles are deployed separately with pharos_app.
 pharos_deploy_preserve_existing_apps: false
+# Runtime-only security updates can retain the existing mail configuration and credentials.
+pharos_deploy_configure_smtp: true

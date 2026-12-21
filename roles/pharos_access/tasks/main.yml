@@ -208,6 +208,36 @@
       or (pharos_access_realm.json.refreshTokenMaxReuse | default(-1)) != pharos_access_refresh_token_policy.refreshTokenMaxReuse
   no_log: true
 
+- name: Read the dedicated QA realm event configuration
+  ansible.builtin.uri:
+    url: https://auth.llight.io/admin/realms/pharos-access-qa/events/config
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    status_code: 200
+    return_content: true
+  register: pharos_access_qa_events
+  changed_when: false
+  no_log: true
+  when: keycloak_qa_provider_digest | default('') | length > 0
+
+- name: Register the QA issuer audit listener without replacing existing listeners
+  ansible.builtin.uri:
+    url: https://auth.llight.io/admin/realms/pharos-access-qa/events/config
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    body_format: json
+    body: >-
+      {{ pharos_access_qa_events.json | combine({
+        'eventsListeners': (pharos_access_qa_events.json.eventsListeners + ['pharos-qa-grant-audit-events']) | unique | list
+      }) }}
+    status_code: [200, 204]
+  no_log: true
+  when:
+    - keycloak_qa_provider_digest | default('') | length > 0
+    - pharos_access_qa_events.json.eventsListeners is defined
+    - "'pharos-qa-grant-audit-events' not in pharos_access_qa_events.json.eventsListeners"
+
 - name: Require the dedicated realm provisioning credential before promotion
   ansible.builtin.uri:
     url: https://auth.llight.io/realms/pharos-access-qa/protocol/openid-connect/token

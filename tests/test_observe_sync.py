@@ -13,12 +13,27 @@ BIN = Path(__file__).resolve().parents[1] / "bin"
 sys.path.insert(0, str(BIN))
 import observe_sync
 from observe_discovery import configured_sources, read_profile
-from observe_resources import installed_region, installed_ssh_keys, ssh_key_rows, terraform_resource
+from observe_resources import (classic_firewall, effective_firewall_entries, installed_region,
+                               installed_ssh_keys, ssh_key_rows, terraform_resource)
 from observe_spaceship import summarize_dns
 from observe_ssh_snapshot import creation_dates, recent_usage, snapshot
 
 
 class ObserveProjectionTest(unittest.TestCase):
+
+    def test_remote_observe_requires_an_exact_trusted_https_origin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing_credentials = Path(directory) / "operator-access.txt"
+            with self.assertRaisesRegex(ValueError, "private operator-access.txt"):
+                observe_sync.Observe("https://qa.example/observe/", missing_credentials, "https://qa.example")
+            with self.assertRaisesRegex(ValueError, "private operator-access.txt"):
+                observe_sync.Observe("http://127.0.0.1:8789/observe/", missing_credentials)
+            for url, trust in (("https://qa.example/observe/", None),
+                               ("https://other.example/observe/", "https://qa.example"),
+                               ("http://qa.example/observe/", "http://qa.example"),
+                               ("https://qa.example:8443/observe/", "https://qa.example")):
+                with self.assertRaisesRegex(ValueError, "matching HTTPS origin"):
+                    observe_sync.Observe(url, missing_credentials, trust)
 
     def test_inventory_only_and_mixed_provider_topology(self):
         hosts = {f"host{index}": {} for index in range(4)}
@@ -96,16 +111,33 @@ class ObserveProjectionTest(unittest.TestCase):
         self.assertLessEqual(len(label.encode()), 100)
 
     def test_terraform_firewall_displays_effective_rule_fields(self):
-        name, kind, _, _, details = terraform_resource("google_compute_firewall", {}, {
+        rule = classic_firewall({
             "name": "allow-ssh-http", "direction": "INGRESS", "priority": 1000, "disabled": False,
-            "allow": [{"protocol": "tcp", "ports": ["22", "80", "443"]}],
+            "allow": [{"protocol": "tcp", "ports": ["22", "80", "443"]}, {"protocol": "udp", "ports": ["53-54"]}],
             "source_ranges": ["192.0.2.0/24"], "target_tags": ["web"],
             "unrelated": "ignore me",
         })
-        self.assertEqual((name, kind), ("allow-ssh-http", "firewall"))
-        self.assertIn("Allow: tcp 22 80 443", details)
-        self.assertIn("Source ranges: 192.0.2.0/24", details)
-        self.assertNotIn("ignore me", details)
+        self.assertEqual(rule["name"], "allow-ssh-http")
+        self.assertIn("Allow:\nPort  tcp 22 80 443   Source ranges: 192.0.2.0/24", rule["details"])
+        self.assertIn("\nPort  udp 53-54   Source ranges: 192.0.2.0/24", rule["details"])
+        self.assertIn("Target tags: web", rule["details"])
+        self.assertNotIn("ignore me", rule["details"])
+
+    def test_gcp_firewall_union_keeps_policy_entries_and_distinct_named_siblings(self):
+        shared = {"name": "allow-web", "allowed": [{"IPProtocol": "tcp", "ports": ["443"]}],
+                  "sourceRanges": ["0.0.0.0/0"]}
+        network = {"firewalls": [shared, {"name": "deny-egress", "denied": [{"IPProtocol": "all"}],
+                                         "destinationRanges": ["192.0.2.0/24"]}]}
+        interface = {"firewalls": [shared], "firewallPolicys": [
+            {"name": "12345", "shortName": "regional-edge", "type": "REGIONAL_NETWORK_FIREWALL_POLICY", "rules": [
+                {"priority": 100, "ruleName": "allow-health", "action": "allow",
+                 "match": {"srcIpRanges": ["198.51.100.0/24"], "layer4Configs": [{"ipProtocol": "tcp", "ports": ["8080"]}]}},
+            ]},
+        ]}
+        entries = effective_firewall_entries([network, interface])
+        self.assertEqual([rule["name"] for rule in entries], ["allow-web", "deny-egress", "allow-health"])
+        self.assertIn("Deny:\nPort  all   Destination ranges: 192.0.2.0/24", entries[1]["details"])
+        self.assertIn("Allow:\nPort  tcp 8080   Source ranges: 198.51.100.0/24", entries[2]["details"])
 
     def test_ssh_inventory_correlates_only_successful_logins_for_installed_keys(self):
         first = "SHA256:" + "a" * 43
@@ -119,8 +151,9 @@ class ObserveProjectionTest(unittest.TestCase):
                              event("Accepted", "devops", first, 1767225600),
                              event("Accepted", "other", second, 1767312000),
                              event("Failed", "devops", second, 1767312000)))
-        keys = 'from="192.0.2.0/24",command="echo test" ssh-ed25519 aaaaaaaaaaaaaaaa comment\nssh-ed25519 bbbbbbbbbbbbbbbb'
-        with patch("observe_ssh_snapshot.key_fingerprint", side_effect=[first, second]) as fingerprint:
+        keyed_line = 'from="192.0.2.0/24",command="echo test" ssh-ed25519 aaaaaaaaaaaaaaaa comment'
+        keys = f"{keyed_line}\n{keyed_line}\nssh-ed25519 bbbbbbbbbbbbbbbb"
+        with patch("observe_ssh_snapshot.key_fingerprint", side_effect=[first, first, second]) as fingerprint:
             projection = snapshot(keys, {first: "2025-01-01", second: "2025-02-31"}, recent_usage(journal, "devops"))
         self.assertEqual(fingerprint.call_args_list[0].args, ("ssh-ed25519", "aaaaaaaaaaaaaaaa"))
         projection[0]["fingerprint"] = first

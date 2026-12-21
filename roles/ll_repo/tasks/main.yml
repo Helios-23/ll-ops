@@ -13,7 +13,7 @@
 - name: Copy archive from controller to {{ ll_repo }}
   ansible.builtin.copy:
     src: "{{ ll_repo_artifact_src }}"
-    dest: "{{ ll_repo }}/"
+    dest: "{{ ll_repo }}/{{ ll_repo_artifact_name }}"
     owner: root
     group: root
     mode: "0644"
