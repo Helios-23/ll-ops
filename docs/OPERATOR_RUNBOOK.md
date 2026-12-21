@@ -630,3 +630,7 @@ Before invoking playbooks, run ansible-galaxy collection install -r requirements
 ## Proof checks against QA
 
 web0 belongs to the qa_web inventory group and is named as QA throughout operations. For Proof Live Site assessments it is the live production-equivalent target: apply production requirements, applicability rules, case coverage, pass/fail/blocked criteria and fresh evidence collection in full. Its QA designation alone never justifies relaxing a requirement, skipping a check or marking it N/A. Production-level authorization and local validation requirements remain in force.
+## Owner-requested QA deployment without validation
+
+When the owner explicitly requests a web0 QA deployment without tests or validation, the shared coordinator accepts `deploy --owner-no-validation-reason <owner instruction>`. Supply the normal exact-artifact report with `status: not-run`, `authority: explicit-owner-request`, the consolidated `source_revision` and the archive or package checksum. The coordinator retains that report and the owner instruction with the batch. Do not represent omitted validation as a passing result. Queue consolidation, source ancestry, artifact freezing, deployment locking and rollback remain active. This option applies only to the coordinator's web0 QA rollout and does not authorize production deployment.
+

@@ -161,7 +161,7 @@ def guard(args, state):
 
 
 def deploy(args, state):
-    """Freeze a validated artifact and hold the shared lease through the entire rollout."""
+    """Freeze the exact QA artifact and record either validation or an explicit owner waiver."""
     with locked(state):
         path = candidate_path(state, args.batch)
         candidate = read(path)
@@ -177,8 +177,14 @@ def deploy(args, state):
             raise ValueError('Deployment variables and validation report must identify the exact artifact.')
         artifact = Path(variables[key]).resolve()
         sha = digest(artifact)
-        if report.get('status') != 'pass' or report.get('source_revision') != candidate['revision'] or report.get('archive_sha256' if args.kind == 'app' else 'package_sha256') != sha:
-            raise ValueError('Local green validation must bind the consolidated revision and exact artifact checksum.')
+        owner_reason = getattr(args, 'owner_no_validation_reason', None)
+        waived = bool(owner_reason and owner_reason.strip())
+        if waived and (report.get('status') != 'not-run' or report.get('authority') != 'explicit-owner-request'):
+            raise ValueError('An owner-requested QA deployment must record validation as not-run, never pass.')
+        if (report.get('status') != ('not-run' if waived else 'pass')
+                or report.get('source_revision') != candidate['revision']
+                or report.get('archive_sha256' if args.kind == 'app' else 'package_sha256') != sha):
+            raise ValueError('The deployment report must bind its declared validation status, consolidated revision and exact artifact checksum.')
         frozen = state / args.batch
         frozen.mkdir(exist_ok=True)
         target = (frozen / artifact.name).resolve()
@@ -193,9 +199,12 @@ def deploy(args, state):
             variables['pharos_app_deploy_repo_dir'] = candidate['repo']
         vars_path = frozen / 'vars.json'
         write(vars_path, variables)
+        write(frozen / 'validation.json', report)
         lease = {'batch': args.batch, 'kind': args.kind, 'artifact': str(target), 'sha256': sha, 'pid': os.getpid(), 'token': secrets.token_hex(32)}
         write(state / 'active.json', lease)
-        candidate.update(status='deploying', sha256=sha)
+        candidate.update(status='deploying', sha256=sha, validation_status=report['status'])
+        if waived:
+            candidate['owner_no_validation_reason'] = owner_reason.strip()
         write(path, candidate)
         ops = Path(args.ops).resolve()
         environment = dict(os.environ, PHAROS_QA_COORDINATOR_LEASE=lease['token'], PHAROS_QA_COORDINATOR_STATE=str(state))
@@ -227,6 +236,7 @@ def main():
     sub = commands.add_parser('abandon'); sub.add_argument('--batch', required=True); sub.add_argument('--reason', required=True)
     sub = commands.add_parser('guard'); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--artifact', required=True)
     sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
+    sub.add_argument('--owner-no-validation-reason', help='Use only for an explicit owner instruction to deploy this web0 QA batch without tests or validation; the report must say not-run.')
     args = parser.parse_args()
     state = args.state.resolve()
     try:
