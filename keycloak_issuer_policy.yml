@@ -1,4 +1,4 @@
-- name: Reconcile authentication policy on the existing production issuer
+- name: Reconcile authentication policy on the existing QA issuer
   hosts: web0
   become: true
   gather_facts: false
@@ -55,7 +55,7 @@
       changed_when: false
       check_mode: false
 
-    - name: Verify the production realm inventory
+    - name: Verify the QA realm inventory
       ansible.builtin.assert:
         that:
           - (keycloak_issuer_policy_otp_query.stdout | from_json | list | sort) == ['master', 'pharos-access-qa']

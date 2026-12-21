@@ -44,6 +44,6 @@ output "gcp_inventory_host_name" {
 }
 
 output "auth_fqdn" {
-  description = "Keycloak hostname on the existing shared QA/production server."
+  description = "Keycloak hostname on the existing shared QA server."
   value       = "auth.${var.domain}"
 }

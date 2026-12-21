@@ -17,7 +17,7 @@
         or keycloak_issuer_policy_otp_counts[pharos_issuer_realm] | int == 0
     fail_msg: Review the existing OTP credentials and plan their migration before changing the TOTP algorithm.
 
-- name: Verify and reconcile the production enrollment password policy
+- name: Verify and reconcile the QA enrollment password policy
   ansible.builtin.include_tasks: issuer_enrollment_password.yml
   when: pharos_issuer_realm == 'pharos-access-qa'
 

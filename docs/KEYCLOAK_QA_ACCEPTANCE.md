@@ -1,6 +1,6 @@
 # Keycloak shared-host installation acceptance
 
-Validated on 2026-10-29 against `web0` (`34.169.129.168`), the operator-confirmed shared QA/production server. This report covers the identity server, DNS and Nginx tenant installation.
+Validated on 2026-10-29 against `web0` (`34.169.129.168`), the operator-confirmed shared QA server. This report covers the identity server, DNS and Nginx tenant installation.
 
 ## Installed configuration
 

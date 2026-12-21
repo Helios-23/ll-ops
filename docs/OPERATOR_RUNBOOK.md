@@ -353,7 +353,7 @@ Set `pharos_proof_startup_compression=true` when deploying the Pharos Nginx site
 
 ## Dedicated QA Keycloak service
 
-`keycloak.yml` targets `web0`, which the operator has confirmed is the shared QA/production host. No separate QA inventory group is required. The playbook defaults to plan-only execution and never deploys a Pharos runtime or app. Docker installation reuses `roles/docker_engine`; the isolated `roles/keycloak` owns the Compose stack and `keycloak.service`.
+`keycloak.yml` targets `web0`, the shared QA host in inventory group `qa_web`, with group variables under `group_vars/qa_web/`. The playbook defaults to plan-only execution and never deploys a Pharos runtime or app. Docker installation reuses `roles/docker_engine`; the isolated `roles/keycloak` owns the Compose stack and `keycloak.service`.
 
 Before apply, provide these host variables (example names must be replaced):
 
@@ -452,7 +452,7 @@ Server resilience acceptance is complete by the operator's instruction; the acce
 The authentication tenant logs only method, path, status and timing; query strings, action tokens, cookies and request bodies are excluded from its dedicated access log.
 
 
-## Production issuer policy
+## QA issuer policy
 
 Use `apb keycloak_issuer_policy.yml -l web0` to plan cryptographic policy changes for the administrative `master` realm and the hosted application realm `pharos-access-qa`. The plan checks the exact realm, counts existing OTP credentials without reading their values, and verifies the active application enrollment signing key. Review the plan before setting `keycloak_issuer_policy_apply=true`. The apply configures RSA-OAEP-256 and AES-GCM for enabled authorization clients and HMAC-SHA-256 for new TOTP credentials. It retains approved AES-192-GCM settings, existing keys and other client settings. If a realm still has OTP credentials under a different algorithm, review their migration before applying.
 
@@ -460,7 +460,7 @@ The `pharos-access-qa` realm also caps new passwords at 256 characters or the ex
 
 ## Native subscription service on QA
 
-The standalone access service runs at https://access.llight.io on the shared QA/production machine. It is independent of the shared Pharos runtime and uses Stripe sandbox with real Keycloak SMTP. It does not require live Stripe credentials or actual sales. Clippy is a local build lint tool; it is not a server prerequisite. The exact Linux artifact must pass local compile/check, targeted tests and deployment-shaped authenticated validation before installation. Native Rust source changes retain the repository's lint requirements; no additional target-server compiler or lint installation is needed.
+The standalone access service runs at https://access.llight.io on the shared QA machine. It is independent of the shared Pharos runtime and uses Stripe sandbox with real Keycloak SMTP. It does not require live Stripe credentials or actual sales. Clippy is a local build lint tool; it is not a server prerequisite. The exact Linux artifact must pass local compile/check, targeted tests and deployment-shaped authenticated validation before installation. Native Rust source changes retain the repository's lint requirements; no additional target-server compiler or lint installation is needed.
 
 The pharos_access.yml playbook defaults to a plan. Its role validates binary and browser hashes against the approved local gate, stages an immutable release, configures `pharos-access-qa`, and enables pharos-access.service. The application binds 127.0.0.1:7624 behind its dedicated Nginx tenant. Certbot issues the access certificate through a dedicated webroot without stopping Nginx; the renewal hook validates and reloads Nginx. Existing runtime and other Nginx sites are preserved.
 
@@ -626,3 +626,7 @@ A consolidated batch reserves the integration lane throughout building and local
 ## Local dependency installation
 
 Before invoking playbooks, run ansible-galaxy collection install -r requirements.yml from the ops directory. The manifest pins collections and their transitive dependencies; playbook execution does not install missing collections. Install Terraform providers with terraform -chdir=tf init -backend=false using the tracked tf/.terraform.lock.hcl. Retain the pinned versions and official package checksums when adding workstation platforms. Dependency installation and terraform validate do not apply infrastructure changes. See SETUP_GUIDE.md for local validation prerequisites.
+
+## Proof checks against QA
+
+web0 belongs to the qa_web inventory group and is named as QA throughout operations. For Proof Live Site assessments it is the live production-equivalent target: apply production requirements, applicability rules, case coverage, pass/fail/blocked criteria and fresh evidence collection in full. Its QA designation alone never justifies relaxing a requirement, skipping a check or marking it N/A. Production-level authorization and local validation requirements remain in force.

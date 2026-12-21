@@ -16,7 +16,7 @@ The GitHub check must not require the Ansible Vault password or decrypt any secr
 The tracked files currently required to remain encrypted are:
 
 - `group_vars/all/vault.yml`
-- `group_vars/prod_web/vault.yml`
+- `group_vars/qa_web/vault.yml`
 
 Both currently begin with a valid Ansible Vault header:
 
