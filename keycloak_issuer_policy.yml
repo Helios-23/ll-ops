@@ -1,0 +1,72 @@
+- name: Reconcile authentication policy on the existing production issuer
+  hosts: web0
+  become: true
+  gather_facts: false
+  vars:
+    keycloak_issuer_policy_apply: false
+    pharos_issuer_origin: https://auth.llight.io
+    pharos_issuer_rsa_key_name: pharos-request-rsa-oaep-256
+  tags: keycloak_issuer_policy
+  tasks:
+    - name: Authenticate the existing issuer operator
+      ansible.builtin.uri:
+        url: "{{ pharos_issuer_origin }}/realms/master/protocol/openid-connect/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          client_id: admin-cli
+          grant_type: password
+          username: "{{ keycloak_admin_user }}"
+          password: "{{ keycloak_admin_password }}"
+        follow_redirects: none
+      register: pharos_access_admin
+      no_log: true
+
+    - name: Count enrolled OTP credentials without reading credential values
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --project-directory
+          - /opt/keycloak
+          - exec
+          - -T
+          - database
+          - psql
+          - -X
+          - -U
+          - keycloak
+          - -d
+          - keycloak
+          - -A
+          - -t
+          - -v
+          - ON_ERROR_STOP=1
+          - -c
+          - >-
+            SELECT json_object_agg(name, credential_count)
+            FROM (SELECT r.name, count(c.id) AS credential_count
+                  FROM realm r
+                  LEFT JOIN user_entity u ON u.realm_id = r.id
+                  LEFT JOIN credential c ON c.user_id = u.id AND c.type = 'otp'
+                  WHERE r.name IN ('master', 'pharos-access-qa')
+                  GROUP BY r.name) AS realm_counts
+      register: keycloak_issuer_policy_otp_query
+      changed_when: false
+      check_mode: false
+
+    - name: Verify the production realm inventory
+      ansible.builtin.assert:
+        that:
+          - (keycloak_issuer_policy_otp_query.stdout | from_json | list | sort) == ['master', 'pharos-access-qa']
+
+    - name: Inspect and reconcile one explicitly scoped issuer realm at a time
+      ansible.builtin.include_role:
+        name: keycloak
+        tasks_from: issuer_policy
+      loop: [master, pharos-access-qa]
+      loop_control:
+        loop_var: pharos_issuer_realm
+      vars:
+        keycloak_issuer_policy_otp_counts: "{{ keycloak_issuer_policy_otp_query.stdout | from_json }}"
+        pharos_access_issuer_crypto_apply: "{{ keycloak_issuer_policy_apply | bool and not ansible_check_mode }}"

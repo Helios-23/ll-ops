@@ -21,7 +21,7 @@ For workstation setup, SSH prerequisites, repository checkout, and credential bo
 ## Inventory and source of truth
 
 - default inventory: `inventory/logicallight`
-- group vars: `group_vars/all`, `group_vars/prod`, `group_vars/prod_web`
+- group vars: `group_vars/all`, `group_vars/prod`, `group_vars/qa_web`
 - Terraform root: `tf/`
 - playbooks: top-level `*.yml`
 - roles: `roles/`

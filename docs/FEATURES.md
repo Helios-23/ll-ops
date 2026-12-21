@@ -13,7 +13,7 @@ Use this as the quick command map. The **Complete Tag Index** and **Role Notes**
 | `pharos_services.yml` | `web0` | plan by default; opt-in capacity-gated ClamAV and dedicated PostgreSQL containers from local pinned images; persistent data, loopback ports and retained bootstrap custody; no app/backend cutover | `pharos_services` | `pharos_services` |
 | `pharos_access.yml` | `web0` shared QA/production host | plan by default; exact-target gate, separate real-SMTP QA realm, sandbox Stripe, persistent native access service, dedicated access HTTPS tenant and Certbot renewal; preserve existing sites | `pharos_access` | `pharos_access` |
 | `pharos_account_lifecycle.yml` | `web0`, dedicated QA realm | plan by default; disable one explicitly identified account, revoke its sessions and verify zero active sessions | none | none |
-| `keycloak_application.yml` | `web0` shared QA/production host | plan by default; scoped subscription realm and clients, Vault provisioner secret, and Docker-private SMTP-to-SSH capture forwarding | `keycloak_application` | `keycloak_application` |
+| `keycloak_issuer_policy.yml` | `web0` shared QA/production host | plan by default; reconciles encrypted browser requests, TOTP enrollment and the production enrollment password limit | `keycloak_issuer_policy` | `keycloak`, `pharos_access` |
 | `keycloak.yml` | `web0` shared QA/production host | plan by default; opt-in Docker Engine and dedicated HTTPS Keycloak/PostgreSQL service installation using locally staged images and Vault credentials; dedicated auth Nginx TLS site and webroot certificate issuance | `keycloak` | `keycloak` |
 | `setup_pharos.yml` | `web0` | baseline the public web host, nginx, TLS, and the Pharos edge vhost | `web_server` | `harden`, `nginx`, `certbot_tls`, `pharos`, `pharos_nginx` |
 | `deploy.yml` | `web0` | deploy either the Pharos runtime package or a single Pharos app bundle; Proof deployment provisions its external review control/evidence boundary, host configuration and retained operator credential and local-runner execution boundary | `pharos_runtime`, `pharos_app`, `pharos_proof_worker` | `pharos_runtime`, `pharos_app`, `pharos_proof_worker` |
@@ -116,7 +116,7 @@ apb cloud_bootstrap.yml -e cloud_bootstrap_provider=azure
 
 | Tags |
 | --- |
-| `admin`, `cloud_bootstrap`, `kymstr`, `keycloak`, `keycloak_application`, `pharos_access`, `pharos_app`, `pharos_proof_worker`, `pharos_runtime`, `pharos_services`, `terraform`, `web_server` |
+| `admin`, `cloud_bootstrap`, `kymstr`, `keycloak`, `keycloak_issuer_policy`, `pharos_access`, `pharos_app`, `pharos_proof_worker`, `pharos_runtime`, `pharos_services`, `terraform`, `web_server` |
 
 ### Role-level tags
 
@@ -140,7 +140,6 @@ apb cloud_bootstrap.yml -e cloud_bootstrap_provider=azure
 | `roles/certbot_tls` | `certbot_tls` | ACME/TLS issuance and renewal support for nginx-hosted services |
 | `roles/docker_engine` | none | installs Docker Engine and Compose prerequisites on build-capable hosts and the dedicated QA Keycloak host |
 | `roles/keycloak` | inherited `keycloak` | Vault credentials, canonical `keycloak_admin_user`, pinned local images, PostgreSQL volume with SCRAM-SHA-256 at 600,000 iterations for new database passwords, HTTPS Compose stack, enabled systemd service, QA password reauthentication provider and explicit realm email branding with preserved SMTP transport and credentials; no Pharos deployment |
-| `roles/keycloak_application` | inherited `keycloak_application` | exact browser callbacks, separate confidential service account, existing realm identity preservation, and private capture forwarder; no native Pharos deployment |
 | `roles/keycloak_nginx` | inherited `keycloak` | dedicated auth HTTP/HTTPS site, webroot ACME issuance without stopping Nginx, verified HTTPS upstream, certificate renewal hook and site rollback on invalid configuration |
 | `roles/fail2ban` | `fail2ban` | extra tags: `fail2ban_sshd_invalid_user`, `reverse_proxy_fail2ban`; configure jails, filters, and helper scripts; run immediately after `harden` |
 | `roles/harden` | `harden` | extra tags: `ipv4-forward`, `port_knock` |

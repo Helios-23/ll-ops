@@ -26,7 +26,6 @@
   changed_when: false
   when: inventory_hostname == 'web0'
 
-
 - name: Resolve Pharos package source from build output
   set_fact:
     pharos_deploy_package_src: >-

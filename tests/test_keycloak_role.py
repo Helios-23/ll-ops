@@ -1,6 +1,8 @@
 """Local render and lifecycle checks for the dedicated Keycloak stack."""
 import json
+from hashlib import sha256
 import os
+import runpy
 import shutil
 from pathlib import Path
 import ssl
@@ -11,6 +13,8 @@ import unittest
 import urllib.parse
 import urllib.request
 import uuid
+from zipfile import ZipFile
+from unittest.mock import patch
 
 import jinja2
 import yaml
@@ -36,6 +40,14 @@ def render_stack(directory, **overrides):
 
 
 class KeycloakRoleTests(unittest.TestCase):
+    def test_hosted_issuer_policy_does_not_require_development_realm(self):
+        play, = yaml.safe_load((ROOT / 'keycloak_issuer_policy.yml').read_text())
+        reconciliation = [task for task in play['tasks'] if 'ansible.builtin.include_role' in task]
+        self.assertEqual(len(reconciliation), 1)
+        self.assertEqual(reconciliation[0]['loop'], ['master', 'pharos-access-qa'])
+        self.assertFalse((ROOT / 'keycloak_application.yml').exists())
+        self.assertFalse((ROOT / 'roles/keycloak_application').exists())
+
     def test_qa_provider_mount_requires_opt_in_and_is_read_only(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -49,6 +61,82 @@ class KeycloakRoleTests(unittest.TestCase):
             self.assertEqual(provider, dict(type='bind', target=mount_target, read_only=True,
                                            source=str(directory/'pharos-qa-providers/pharos-qa-password-reauth.jar'),
                                            bind=dict(create_host_path=False)))
+
+    def test_successor_provider_preserves_unrelated_installed_entries(self):
+        builder = runpy.run_path(str(ROOT / 'bin/build_keycloak_qa_provider.py'))
+        owned = builder['PROTOCOL_CLASS']
+        descriptor = builder['PROTOCOL_DESCRIPTOR']
+        resources = ROLE / 'provider/resources'
+        preserved = {descriptor: (resources / descriptor).read_bytes(), 'other.class': b'retained'}
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            baseline = directory / 'baseline.jar'
+            candidate = directory / 'candidate.jar'
+            with ZipFile(baseline, 'w') as archive:
+                for name, data in preserved.items():
+                    archive.writestr(name, data)
+                archive.writestr(owned + '.class', b'old factory')
+                archive.writestr(owned + '$Protocol.class', b'old nested class')
+            with ZipFile(candidate, 'w') as archive:
+                builder['retain_provider_entries'](archive, baseline, resources)
+            with ZipFile(candidate) as archive:
+                self.assertEqual({name: archive.read(name) for name in archive.namelist()}, preserved)
+
+    def test_development_build_keeps_every_provider_component(self):
+        builder = runpy.run_path(str(ROOT / 'bin/build_keycloak_qa_provider.py'))
+        build = builder['build']
+        expected = sorted((ROLE / 'provider/src').rglob('*.java'))
+        original = {source: source.read_bytes() for source in expected}
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            main = directory / 'lib/main'
+            main.mkdir(parents=True)
+            (main / builder['SERVICES']).write_bytes(b'local-sdk-test-input')
+            build.__globals__['SERVICES_SHA256'] = sha256(b'local-sdk-test-input').hexdigest()
+            def compile_sources(argv, **unused):
+                sources = [Path(value) for value in argv if str(value).endswith('.java')]
+                self.assertEqual(sorted(path.name for path in sources), sorted(path.name for path in expected))
+                protocol = next(path for path in sources if path.name == 'QaPasswordReauthenticationFactory.java')
+                self.assertIn(builder['DEVELOPMENT_SCOPE'], protocol.read_text())
+                self.assertNotIn(builder['QA_SCOPE'], protocol.read_text())
+                self.assertNotIn(protocol, expected)
+                classes = Path(argv[argv.index('-d') + 1])
+                for source in sources:
+                    (classes / (source.stem + '.class')).write_bytes(b'compiled-test-input')
+            with patch('subprocess.run', side_effect=compile_sources):
+                build(directory, 'javac', directory / 'provider.jar', development=True)
+            self.assertEqual({source: source.read_bytes() for source in expected}, original)
+
+    def test_baseline_build_compiles_only_the_owned_protocol_component(self):
+        builder = runpy.run_path(str(ROOT / 'bin/build_keycloak_qa_provider.py'))
+        build = builder['build']
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            main = directory / 'lib/main'
+            main.mkdir(parents=True)
+            (main / builder['SERVICES']).write_bytes(b'local-sdk-test-input')
+            build.__globals__['SERVICES_SHA256'] = sha256(b'local-sdk-test-input').hexdigest()
+            baseline = directory / 'baseline.jar'
+            descriptor = builder['PROTOCOL_DESCRIPTOR']
+            owned = builder['PROTOCOL_CLASS'] + '.class'
+            with ZipFile(baseline, 'w') as archive:
+                archive.writestr(descriptor, (ROLE / 'provider/resources' / descriptor).read_bytes())
+                archive.writestr(owned, b'previous-protocol')
+                archive.writestr('audit.class', b'preserved-audit')
+            def compile_sources(argv, **unused):
+                sources = [Path(value) for value in argv if str(value).endswith('.java')]
+                self.assertEqual([path.name for path in sources], ['QaPasswordReauthenticationFactory.java'])
+                classes = Path(argv[argv.index('-d') + 1])
+                output = classes / owned
+                output.parent.mkdir(parents=True)
+                output.write_bytes(b'updated-protocol')
+            output = directory / 'successor.jar'
+            with patch('subprocess.run', side_effect=compile_sources):
+                build(directory, 'javac', output, baseline=baseline, baseline_digest=sha256(baseline.read_bytes()).hexdigest())
+            with ZipFile(output) as archive:
+                self.assertEqual(archive.read('audit.class'), b'preserved-audit')
+                self.assertEqual(archive.read(owned), b'updated-protocol')
+                self.assertEqual(len(archive.namelist()), len(set(archive.namelist())))
 
     def test_secure_render_and_service_lifecycle_contract(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -16,7 +16,6 @@
   changed_when: false
   when: inventory_hostname == 'web0' and app_id == 'proof_spa'
 
-
 - name: Host Archive Prep
   block:
     - name: Ensure Pharos app release artifact root exists on controller
