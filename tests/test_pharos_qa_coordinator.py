@@ -149,6 +149,17 @@ class CoordinatorTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'busy'):
                 self.batch()
 
+    def test_validation_reserves_integration_lane_and_abandon_retains_queue(self):
+        revision = self.commit('queued', 'fix')
+        self.submission(revision)
+        batch = self.batch()
+        with self.assertRaisesRegex(ValueError, 'owns the integration lane'):
+            self.batch()
+        c.abandon(SimpleNamespace(batch=batch['batch'], reason='validation requires a source correction'), self.state)
+        replacement = self.batch()
+        self.assertNotEqual(replacement['batch'], batch['batch'])
+        self.assertEqual(len(c.read(self.state / 'queue.json')), 1)
+
     def test_role_guards_precede_remote_changes(self):
         import yaml
         for kind, role in [('app', 'pharos_app_deploy'), ('runtime', 'pharos_deploy')]:

@@ -106,6 +106,9 @@ def consolidate(args, state):
     """Merge main and queued commits into a clean dedicated integration checkout."""
     repo = Path(args.repo).resolve()
     with locked(state):
+        reservation = read(state / 'integration.json')
+        if reservation and read(candidate_path(state, reservation['batch']), {}).get('status') in ('consolidated', 'deploying'):
+            raise ValueError(f"QA batch {reservation['batch']} owns the integration lane through validation and deployment. Submit fixes and wait.")
         clean(repo)
         if git(repo, 'branch', '--show-current') in ('main', 'master', ''):
             raise ValueError('Use a dedicated integration branch, not main or a detached checkout.')
@@ -114,6 +117,8 @@ def consolidate(args, state):
         refs = [main]
         deployed = read(state / 'deployed.json')
         if deployed:
+            if deployed.get('repo'):
+                git(repo, 'fetch', deployed['repo'], deployed['revision'])
             refs.append(deployed['revision'])
         for item in queue:
             git(repo, 'fetch', item['repo'], item['revision'])
@@ -128,7 +133,20 @@ def consolidate(args, state):
         batch = secrets.token_hex(12)
         candidate = {'batch': batch, 'repo': str(repo), 'revision': git(repo, 'rev-parse', 'HEAD'), 'requests': queue, 'status': 'consolidated'}
         write(candidate_path(state, batch), candidate)
+        write(state / 'integration.json', {'batch': batch, 'repo': str(repo), 'owner': os.environ.get('CODEX_THREAD_ID', 'integration operator')})
     return candidate
+
+
+def abandon(args, state):
+    """Release a failed preparation without discarding any queued fixes."""
+    with locked(state):
+        path = candidate_path(state, args.batch)
+        candidate = read(path)
+        if not candidate or candidate['status'] != 'consolidated':
+            raise ValueError('Only an inactive consolidated batch may be abandoned.')
+        candidate.update(status='abandoned', reason=args.reason)
+        write(path, candidate)
+    return {'batch': args.batch, 'status': 'abandoned', 'queue_preserved': True}
 
 
 def guard(args, state):
@@ -155,6 +173,8 @@ def deploy(args, state):
         key = 'pharos_app_deploy_archive_path' if args.kind == 'app' else 'pharos_deploy_package_src'
         if args.kind == 'app' and (variables.get('app_id') != 'proof_spa' or not variables.get('pharos_app_deploy_use_prepared_archive')):
             raise ValueError('Proof coordinator requires an explicitly prepared proof_spa archive.')
+        if not isinstance(variables, dict) or not variables.get(key) or not isinstance(report, dict):
+            raise ValueError('Deployment variables and validation report must identify the exact artifact.')
         artifact = Path(variables[key]).resolve()
         sha = digest(artifact)
         if report.get('status') != 'pass' or report.get('source_revision') != candidate['revision'] or report.get('archive_sha256' if args.kind == 'app' else 'package_sha256') != sha:
@@ -182,7 +202,7 @@ def deploy(args, state):
         try:
             subprocess.run([args.ansible, 'deploy.yml', '-l', 'web0', '-t', 'pharos_app' if args.kind == 'app' else 'pharos_runtime', '--extra-vars', '@' + str(vars_path)], cwd=ops, env=environment, check=True)
             candidate['status'] = 'deployed'
-            write(state / 'deployed.json', {'revision': candidate['revision'], 'batch': args.batch, 'kind': args.kind, 'sha256': sha})
+            write(state / 'deployed.json', {'revision': candidate['revision'], 'repo': candidate['repo'], 'batch': args.batch, 'kind': args.kind, 'sha256': sha})
             completed = {item['revision'] for item in candidate['requests']}
             with locked(state, 'queue.lock', wait=True):
                 write(state / 'queue.json', [item for item in read(state / 'queue.json', []) if item['revision'] not in completed])
@@ -199,18 +219,21 @@ def main():
     """Expose the queue, integration and exact-artifact deployment workflow."""
     parser = argparse.ArgumentParser(description=__doc__)
     common = Path(git(Path(__file__).resolve().parents[1], 'rev-parse', '--path-format=absolute', '--git-common-dir'))
-    parser.add_argument('--state', type=Path, default=Path(os.environ.get('PHAROS_QA_COORDINATOR_STATE', common / 'qa-coordinator')))
+    parser.add_argument('--state', type=Path, default=Path(os.environ.get('PHAROS_QA_COORDINATOR_STATE') or common / 'qa-coordinator'))
     commands = parser.add_subparsers(dest='command', required=True)
     sub = commands.add_parser('submit'); sub.add_argument('--repo', required=True); sub.add_argument('--revision', default='HEAD')
     sub = commands.add_parser('consolidate'); sub.add_argument('--repo', required=True)
     sub = commands.add_parser('status')
+    sub = commands.add_parser('abandon'); sub.add_argument('--batch', required=True); sub.add_argument('--reason', required=True)
     sub = commands.add_parser('guard'); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--artifact', required=True)
     sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
     args = parser.parse_args()
     state = args.state.resolve()
     try:
         if args.command == 'status':
-            result = {'pending': read(state / 'queue.json', []), 'deployed': read(state / 'deployed.json'), 'active': {k: v for k, v in (read(state / 'active.json', {}) or {}).items() if k != 'token'}}
+            result = {'pending': read(state / 'queue.json', []), 'integration': read(state / 'integration.json'), 'deployed': read(state / 'deployed.json'), 'active': {k: v for k, v in (read(state / 'active.json', {}) or {}).items() if k != 'token'}}
+            if result['integration']:
+                result['integration']['status'] = read(candidate_path(state, result['integration']['batch']), {}).get('status', 'unknown')
         else:
             result = globals()[args.command](args, state)
         print(json.dumps(result, indent=2))
