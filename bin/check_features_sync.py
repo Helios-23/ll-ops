@@ -102,9 +102,11 @@ def actual_tags() -> set[str]:
 
 
 def actual_playbooks() -> set[str]:
+    """Inventory root playbooks while excluding the Galaxy dependency manifest."""
     return {
         path.name
         for path in list(OPS_DIR.glob("*.yml")) + list(OPS_DIR.glob("*.yaml"))
+        if path.name != "requirements.yml"
     }
 
 

@@ -67,8 +67,14 @@ On macOS, the script will try to make this easier by copying the public key to t
 
 ## Local operations validation
 
-Use the repository Python and Ansible environment for the unit suite and playbook syntax checks. Playbooks that manage keys, users, firewalls or databases require their Ansible collections, including community.crypto, ansible.posix, community.general and community.mysql. A missing module during syntax checking means the matching collection must be available locally before that playbook can be validated.
+The root requirements.yml pins the Ansible collections and their transitive dependencies. Install them in the active Ansible environment before running playbooks:
 
-Terraform validation requires provider packages for the architecture reported by terraform version. A darwin_arm64 Terraform process requires darwin_arm64 provider packages; an existing darwin_amd64 cache alone does not satisfy that prerequisite. Keep local provider packages consistent with the selected versions and checksums. Run terraform fmt -check tf and terraform -chdir=tf validate before planning changes. Validation and formatting do not apply infrastructure changes.
+```bash
+ansible-galaxy collection install -r requirements.yml
+```
+
+Galaxy resolves the declared dependencies and skips versions already installed. ansible-playbook does not automatically install missing collections. Use the repository Python and Ansible environment for the unit suite and playbook syntax checks. Playbooks that manage keys, users, firewalls or databases require their Ansible collections, including community.crypto, ansible.posix, community.general and community.mysql. A missing module during syntax checking means the matching collection must be available locally before that playbook can be validated.
+
+Terraform validation requires provider packages for the architecture reported by terraform version. A darwin_arm64 Terraform process requires darwin_arm64 provider packages; an existing darwin_amd64 cache alone does not satisfy that prerequisite. The tracked tf/.terraform.lock.hcl pins provider versions and verified package hashes. Run terraform -chdir=tf init -backend=false to install packages for the current workstation and record its verified platform hashes without initializing a remote backend. Keep local provider packages consistent with the selected versions and checksums. Run terraform fmt -check tf and terraform -chdir=tf validate before planning changes. Validation and formatting do not apply infrastructure changes.
 
 The configured QA host group is qa_web in inventory/logicallight and group_vars/qa_web. Observe uses the same group through config/observe.json. Keep the encrypted group vault separate from local credential files and retain the repository vault and secret-scanning commit hooks.

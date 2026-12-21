@@ -181,3 +181,7 @@ Proof sessions remain active through actual interaction and end after fifteen mi
 ### Shared Proof QA deployment coordinator
 
 bin/pharos_qa_coordinator.py provides a shared committed-fix queue, integration batches, exact-artifact validation binding and serialized web0 deployment through deploy.yml. The pharos_app_deploy and pharos_deploy roles require an active coordinator lease for Proof app and runtime promotion on web0. Runtime-only batches preserve installed apps. See OPERATOR_RUNBOOK.md for submission, consolidation, validation and deployment commands.
+
+### Local dependency manifests
+
+requirements.yml declares pinned Ansible collections, including their transitive dependencies, for ansible-galaxy collection install. It is a dependency manifest rather than a playbook. tf/.terraform.lock.hcl records the selected Terraform provider versions and verified package hashes for workstation initialization.
