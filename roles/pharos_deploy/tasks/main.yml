@@ -8,6 +8,24 @@
       - smtp_pass is defined
   no_log: true
 
+- name: Require the shared QA deployment coordinator for runtime promotion
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ playbook_dir }}/bin/pharos_qa_coordinator.py"
+      - guard
+      - --kind
+      - runtime
+      - --artifact
+      - "{{ pharos_deploy_package_src | default('') }}"
+  environment:
+    PHAROS_QA_COORDINATOR_LEASE: "{{ lookup('env', 'PHAROS_QA_COORDINATOR_LEASE') }}"
+    PHAROS_QA_COORDINATOR_STATE: "{{ lookup('env', 'PHAROS_QA_COORDINATOR_STATE') }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  when: inventory_hostname == 'web0'
+
 - name: Resolve Pharos package source from build output
   set_fact:
     pharos_deploy_package_src: >-

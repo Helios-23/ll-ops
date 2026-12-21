@@ -1,3 +1,21 @@
+- name: Require the shared QA deployment coordinator for app promotion
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ playbook_dir }}/bin/pharos_qa_coordinator.py"
+      - guard
+      - --kind
+      - app
+      - --artifact
+      - "{{ pharos_app_deploy_archive_path | default('') }}"
+  environment:
+    PHAROS_QA_COORDINATOR_LEASE: "{{ lookup('env', 'PHAROS_QA_COORDINATOR_LEASE') }}"
+    PHAROS_QA_COORDINATOR_STATE: "{{ lookup('env', 'PHAROS_QA_COORDINATOR_STATE') }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  when: inventory_hostname == 'web0' and app_id == 'proof_spa'
+
 - name: Host Archive Prep
   block:
     - name: Ensure Pharos app release artifact root exists on controller
