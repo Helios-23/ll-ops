@@ -180,6 +180,8 @@ Proof sessions remain active through actual interaction and end after fifteen mi
 
 ### Shared Proof QA deployment coordinator
 
+A shared deployment hold protects an active QA assessment without blocking fix submissions or integration. `hold --reason` blocks both app and runtime promotion, including the role guard. `release-hold --reason` records the completed-run observation or owner cancellation before promotion resumes. Holds have no automatic timeout and do not stop or restart QA services.
+
 An explicit owner request to omit QA tests and validation can be recorded for one deployment with `--owner-no-validation-reason`. The batch retains a `not-run` report and the owner instruction while preserving consolidation, exact artifact identity, locking and rollback.
 
 bin/pharos_qa_coordinator.py provides a shared committed-fix queue, integration batches, exact-artifact validation binding and serialized web0 deployment through deploy.yml. The pharos_app_deploy and pharos_deploy roles require an active coordinator lease for Proof app and runtime promotion on web0. Runtime-only batches preserve installed apps. See OPERATOR_RUNBOOK.md for submission, consolidation, validation and deployment commands.

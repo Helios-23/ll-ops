@@ -611,6 +611,8 @@ Nginx sampling includes a trailing-minute request count from readable, timestamp
 
 ## Consolidated Proof QA deployments
 
+Protect an active QA assessment with `python3 bin/pharos_qa_coordinator.py hold --reason "QA assessment is running"`. `status` includes the shared hold. Submissions and integration remain available, but both `deploy` and the role lease guard reject app and runtime promotion while the hold is active. The hold changes controller metadata only; it does not contact the QA machine, stop tests or restart services. After observing that the protected run has finished, or receiving the owner's cancellation of the hold, use `release-hold --reason` to record that observation or instruction. Do not release a hold because time has elapsed, a build completed or a deployment is waiting. A hold cannot be introduced halfway through an active rollout; its deployment owner must first stop that rollout safely.
+
 The shared QA coordinator accepts committed fixes from multiple checkouts and deploys a locally validated integration batch to web0. Its queue, active lease and last deployed source revision live in the ops Git common directory under qa-coordinator, shared across ops worktrees. Only one consolidation or deployment can run at a time; fix submissions remain available during deployment.
 
 1. Each fix submits its commit with python3 bin/pharos_qa_coordinator.py submit --repo <pharos-checkout> --revision <commit>.

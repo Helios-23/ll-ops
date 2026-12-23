@@ -160,6 +160,30 @@ class CoordinatorTests(unittest.TestCase):
         self.assertNotEqual(replacement['batch'], batch['batch'])
         self.assertEqual(len(c.read(self.state / 'queue.json')), 1)
 
+    def test_assessment_hold_blocks_promotion_but_preserves_submission_and_integration(self):
+        held = c.hold(SimpleNamespace(reason='Owner is running QA tests'), self.state)
+        self.assertTrue(held['active'])
+        revision = self.commit('queued-during-assessment', 'fix')
+        self.submission(revision)
+        batch = self.batch()
+        with self.assertRaisesRegex(ValueError, 'deployments are held'):
+            c.deploy(self.deployment(batch), self.state)
+        with self.assertRaisesRegex(ValueError, 'deployments are held'):
+            c.guard(SimpleNamespace(kind='app', artifact='unused'), self.state)
+        self.assertEqual(len(c.read(self.state / 'queue.json')), 1)
+        self.assertIsNone(c.read(self.state / 'active.json'))
+        c.release_hold(SimpleNamespace(reason='Protected assessment observed complete'), self.state)
+        c.require_unheld(self.state)
+        self.assertFalse(c.read(self.state / 'hold.json')['active'])
+
+    def test_hold_does_not_interrupt_an_existing_rollout(self):
+        self.state.mkdir()
+        c.write(self.state / 'active.json', {'batch': 'existing'})
+        with self.assertRaisesRegex(ValueError, 'already active'):
+            c.hold(SimpleNamespace(reason='Protect the assessment'), self.state)
+        self.assertEqual(c.read(self.state / 'active.json')['batch'], 'existing')
+        self.assertIsNone(c.read(self.state / 'hold.json'))
+
     def test_role_guards_precede_remote_changes(self):
         import yaml
         for kind, role in [('app', 'pharos_app_deploy'), ('runtime', 'pharos_deploy')]:

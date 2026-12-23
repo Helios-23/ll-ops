@@ -149,8 +149,45 @@ def abandon(args, state):
     return {'batch': args.batch, 'status': 'abandoned', 'queue_preserved': True}
 
 
+def require_unheld(state):
+    """Reject promotion while the owner has protected an active QA assessment."""
+    held = read(state / 'hold.json')
+    if held and held.get('active') is True:
+        raise ValueError('QA deployments are held: ' + held['reason'])
+
+
+def hold(args, state):
+    """Protect an active QA run without stopping submissions, integration or the running server."""
+    reason = args.reason.strip()
+    if not reason or len(reason) > 2048:
+        raise ValueError('A deployment hold requires a concise reason.')
+    with locked(state):
+        if read(state / 'active.json'):
+            raise ValueError('A deployment is already active; its owner must stop that rollout before holding new promotions.')
+        current = read(state / 'hold.json')
+        if current and current.get('active') is True:
+            return current
+        value = {'active': True, 'reason': reason, 'created_at': time.time(),
+                 'owner': os.environ.get('CODEX_THREAD_ID', '')}
+        write(state / 'hold.json', value)
+    return value
+
+
+def release_hold(args, state):
+    """Record the observed completion or owner cancellation that permits QA promotion again."""
+    reason = args.reason.strip()
+    if not reason or len(reason) > 2048:
+        raise ValueError('Releasing a hold requires its completion or cancellation reason.')
+    with locked(state):
+        value = read(state / 'hold.json', {})
+        value.update(active=False, released_at=time.time(), release_reason=reason)
+        write(state / 'hold.json', value)
+    return value
+
+
 def guard(args, state):
     """Permit a role only while its exact artifact is owned by an active batch."""
+    require_unheld(state)
     lease = read(state / 'active.json')
     if not lease or not secrets.compare_digest(os.environ.get('PHAROS_QA_COORDINATOR_LEASE', ''), lease['token']):
         raise ValueError('web0 deployment requires the shared QA coordinator; submit and consolidate fixes first.')
@@ -163,6 +200,7 @@ def guard(args, state):
 def deploy(args, state):
     """Freeze the exact QA artifact and record either validation or an explicit owner waiver."""
     with locked(state):
+        require_unheld(state)
         path = candidate_path(state, args.batch)
         candidate = read(path)
         if not candidate or candidate['status'] != 'consolidated':
@@ -233,6 +271,8 @@ def main():
     sub = commands.add_parser('submit'); sub.add_argument('--repo', required=True); sub.add_argument('--revision', default='HEAD')
     sub = commands.add_parser('consolidate'); sub.add_argument('--repo', required=True)
     sub = commands.add_parser('status')
+    sub = commands.add_parser('hold'); sub.add_argument('--reason', required=True)
+    sub = commands.add_parser('release-hold'); sub.add_argument('--reason', required=True)
     sub = commands.add_parser('abandon'); sub.add_argument('--batch', required=True); sub.add_argument('--reason', required=True)
     sub = commands.add_parser('guard'); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--artifact', required=True)
     sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
@@ -241,11 +281,11 @@ def main():
     state = args.state.resolve()
     try:
         if args.command == 'status':
-            result = {'pending': read(state / 'queue.json', []), 'integration': read(state / 'integration.json'), 'deployed': read(state / 'deployed.json'), 'active': {k: v for k, v in (read(state / 'active.json', {}) or {}).items() if k != 'token'}}
+            result = {'pending': read(state / 'queue.json', []), 'integration': read(state / 'integration.json'), 'deployed': read(state / 'deployed.json'), 'hold': read(state / 'hold.json'), 'active': {k: v for k, v in (read(state / 'active.json', {}) or {}).items() if k != 'token'}}
             if result['integration']:
                 result['integration']['status'] = read(candidate_path(state, result['integration']['batch']), {}).get('status', 'unknown')
         else:
-            result = globals()[args.command](args, state)
+            result = globals()[args.command.replace('-', '_')](args, state)
         print(json.dumps(result, indent=2))
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(str(error), file=sys.stderr)
