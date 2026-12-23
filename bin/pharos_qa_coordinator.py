@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -156,6 +157,64 @@ def require_unheld(state):
         raise ValueError('QA deployments are held: ' + held['reason'])
 
 
+def freeze_runtime_inputs(candidate, variables, frozen):
+    """Retain original native build artifacts beside the exact package for registered Proof collectors."""
+    source = Path(variables.get('pharos_deploy_native_artifact_root') or candidate['repo']) / 'dist/native/linux-x86_64-gnu'
+    manifest = read(source / 'ARTIFACT-MANIFEST.json')
+    if (not isinstance(manifest, dict) or manifest.get('source_revision') != candidate['revision']
+            or manifest.get('target_id') != 'linux-x86_64-gnu' or manifest.get('source_tree_dirty') is not False
+            or manifest.get('build_profile') != 'release' or manifest.get('build_features') != 'local-full'
+            or digest(source / 'pharos') != manifest.get('sha256')):
+        raise ValueError('Registered Proof collectors require the original clean native build inputs for this package.')
+    root = frozen / 'runtime-inputs'
+    destination = root / 'dist/native/linux-x86_64-gnu'
+    destination.mkdir(parents=True, exist_ok=True)
+    # These are built artifacts in coordinator staging, never app source or runner evidence.
+    for name in ('ARTIFACT-MANIFEST.json', 'pharos'):
+        target = destination / name
+        if target.exists():
+            if digest(target) != digest(source / name):
+                raise ValueError('Frozen native collector inputs cannot be replaced with different bytes.')
+        else:
+            shutil.copyfile(source / name, target)
+            target.chmod(0o400)
+    return {'schema': 'pharos.asvs.qa-runtime-inputs.v1', 'artifact_root': str(root.resolve()),
+            'package_path': variables['pharos_deploy_package_src']}
+
+
+def runner_input_path(value):
+    """Restrict automatic input refresh to an existing owned private runner registration file."""
+    path = Path(value)
+    info = path.lstat()
+    if (not path.is_absolute() or path.resolve(strict=True) != path or path.name != 'asvs-qa-runtime-inputs.json'
+            or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+            or info.st_mode & 0o077):
+        raise ValueError('Proof runtime input registration must be an existing owned private regular file.')
+    return path
+
+
+def bind_runner_inputs(args, state):
+    """Bind a local runner to a successful runtime batch and keep it current on later coordinated deployments."""
+    with locked(state):
+        candidate = read(candidate_path(state, args.batch))
+        if not candidate or candidate.get('status') != 'deployed':
+            raise ValueError('Bind collector inputs only to a successfully deployed runtime batch.')
+        frozen = state / args.batch
+        variables = read(frozen / 'vars.json', {})
+        package = variables.get('pharos_deploy_package_src')
+        if not package or digest(package) != candidate.get('sha256'):
+            raise ValueError('The selected batch does not contain its exact deployed runtime package.')
+        path = runner_input_path(Path(args.runner_state).resolve(strict=True) / 'asvs-qa-runtime-inputs.json')
+        binding = freeze_runtime_inputs(candidate, variables, frozen)
+        consumers = read(state / 'runtime-input-consumers.json', [])
+        if not isinstance(consumers, list) or len(consumers) >= 128 or any(not isinstance(item, str) for item in consumers):
+            raise ValueError('The registered collector input list exceeds its bound.')
+        write(path, binding)
+        write(state / 'runtime-input-consumers.json', sorted(set([*consumers, str(path)])))
+        write(state / 'runtime-inputs.json', binding)
+    return {'status': 'bound', 'batch': args.batch, 'runner_state': str(path.parent)}
+
+
 def hold(args, state):
     """Protect an active QA run without stopping submissions, integration or the running server."""
     reason = args.reason.strip()
@@ -238,6 +297,8 @@ def deploy(args, state):
         vars_path = frozen / 'vars.json'
         write(vars_path, variables)
         write(frozen / 'validation.json', report)
+        consumers = [runner_input_path(item) for item in read(state / 'runtime-input-consumers.json', [])] if args.kind == 'runtime' else []
+        runtime_inputs = freeze_runtime_inputs(candidate, variables, frozen) if consumers else None
         lease = {'batch': args.batch, 'kind': args.kind, 'artifact': str(target), 'sha256': sha, 'pid': os.getpid(), 'token': secrets.token_hex(32)}
         write(state / 'active.json', lease)
         candidate.update(status='deploying', sha256=sha, validation_status=report['status'])
@@ -248,6 +309,10 @@ def deploy(args, state):
         environment = dict(os.environ, PHAROS_QA_COORDINATOR_LEASE=lease['token'], PHAROS_QA_COORDINATOR_STATE=str(state))
         try:
             subprocess.run([args.ansible, 'deploy.yml', '-l', 'web0', '-t', 'pharos_app' if args.kind == 'app' else 'pharos_runtime', '--extra-vars', '@' + str(vars_path)], cwd=ops, env=environment, check=True)
+            if runtime_inputs is not None:
+                for consumer in consumers:
+                    write(runner_input_path(consumer), runtime_inputs)
+                write(state / 'runtime-inputs.json', runtime_inputs)
             candidate['status'] = 'deployed'
             write(state / 'deployed.json', {'revision': candidate['revision'], 'repo': candidate['repo'], 'batch': args.batch, 'kind': args.kind, 'sha256': sha})
             completed = {item['revision'] for item in candidate['requests']}
@@ -271,6 +336,7 @@ def main():
     sub = commands.add_parser('submit'); sub.add_argument('--repo', required=True); sub.add_argument('--revision', default='HEAD')
     sub = commands.add_parser('consolidate'); sub.add_argument('--repo', required=True)
     sub = commands.add_parser('status')
+    sub = commands.add_parser('bind-runner-inputs'); sub.add_argument('--runner-state', required=True); sub.add_argument('--batch', required=True)
     sub = commands.add_parser('hold'); sub.add_argument('--reason', required=True)
     sub = commands.add_parser('release-hold'); sub.add_argument('--reason', required=True)
     sub = commands.add_parser('abandon'); sub.add_argument('--batch', required=True); sub.add_argument('--reason', required=True)

@@ -627,6 +627,8 @@ A consolidated batch reserves the integration lane throughout building and local
 
 ## Local dependency installation
 
+Register a local Proof runner's existing runtime input file with `python3 bin/pharos_qa_coordinator.py bind-runner-inputs --runner-state <private-runner-state> --batch <successful-runtime-batch>`. The coordinator retains the original native manifest and executable with that batch's package and updates registered runners after subsequent runtime deployments. App-only deployments preserve the runtime binding. Builds outside the integration checkout can supply `pharos_deploy_native_artifact_root` as the checkout containing `dist/native/linux-x86_64-gnu`. This registration selects build inputs; each assessment still collects and verifies its own current deployment observations.
+
 Before invoking playbooks, run ansible-galaxy collection install -r requirements.yml from the ops directory. The manifest pins collections and their transitive dependencies; playbook execution does not install missing collections. Install Terraform providers with terraform -chdir=tf init -backend=false using the tracked tf/.terraform.lock.hcl. Retain the pinned versions and official package checksums when adding workstation platforms. Dependency installation and terraform validate do not apply infrastructure changes. See SETUP_GUIDE.md for local validation prerequisites.
 
 ## Proof checks against QA
