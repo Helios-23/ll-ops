@@ -556,7 +556,7 @@ Validate the app entry flow locally. Validate the rendered gateway with nginx -t
 
 ### Browser session lifetime
 
-Proof sessions use a sliding fifteen-minute inactivity deadline and no fixed total lifetime. Actual browser interaction renews the session; background polling and status reads do not. The server validates the live cookie, exact Origin and CSRF token before renewal, and serializes renewal with logout across runtime processes. Provider access-token expiry is independent of this application inactivity deadline. Account and required group membership are rechecked through the bounded thirty-second admission cache. Passkey enrollment, recovery and revocation retain their separate five-minute recent-authentication requirement. Sign in again after this runtime policy update to establish a renewable session.
+New Proof sessions expire after fifteen minutes of inactivity or one hour from sign-in, whichever comes first. Actual browser interaction renews the session; background polling and status reads do not. The server validates the live cookie, exact Origin and CSRF token before renewal, and serializes renewal with logout across runtime processes. Provider access-token expiry is independent of this application inactivity deadline. Account and required group membership are rechecked through the bounded thirty-second admission cache. Passkey enrollment, recovery and revocation retain their separate five-minute recent-authentication requirement. Sign in again after this runtime policy update to establish a renewable session.
 
 ### Connect Pharos Observe to the ops inventory
 
