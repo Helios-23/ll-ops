@@ -378,11 +378,24 @@ def deploy_collectors(args,state):
                 or name.startswith('data/proof/') and name.endswith(('.json','.yml','.yaml')))
         if any(not collector_input(name) and not name.endswith('.md') for name in changed):
             raise ValueError('Batch changes app/runtime artifacts; use their coordinated deployment kind.')
+        installed_root=repo;retained=None
+        if (source/'scripts/security_assurance/frozen_assessment.py').is_file():
+            retained=json.loads(subprocess.check_output([sys.executable,
+                str(source/'scripts/security_assurance/collector_snapshot.py'),
+                '--state',str(runner),'--source',str(repo),'--revision',candidate['revision']],text=True,timeout=180))
+            installed_root=Path(retained['toolkit'])
+            if (not installed_root.is_relative_to(runner/'collector-toolkits')
+                    or installed_root.resolve(strict=True)!=installed_root
+                    or digest(installed_root/'COLLECTOR-INPUTS.json')!=retained['manifest_sha256']):
+                raise ValueError('The retained collector release is outside runner custody or has another identity.')
+            manifest=read(installed_root/'COLLECTOR-INPUTS.json')
+            if manifest.get('origin')!=str(repo) or manifest.get('revision')!=candidate['revision']:
+                raise ValueError('The retained collector release differs from its enrolled source or consolidated revision.')
         inputs=[]
         for name in changed:
             if not collector_input(name):continue
             raw=subprocess.check_output(['git','-C',str(source),'show',candidate['revision']+':'+name])
-            installed=repo/name
+            installed=installed_root/name
             sha=hashlib.sha256(raw).hexdigest()
             if installed.resolve(strict=True)!=installed:
                 raise ValueError('The collector input is aliased: '+name)
@@ -409,6 +422,7 @@ def deploy_collectors(args,state):
             repo=str(source),runner_repo=str(repo),runner_state=str(runner),inputs=inputs,
             validation_status='not-run',authority='explicit-owner-request',
             owner_instruction=args.owner_no_validation_reason,server_artifacts_replaced=False)
+        if retained is not None:receipt['retained_collectors']=retained
         write(frozen/'collector-release.json',receipt)
         lease=dict(batch=args.batch,kind='collectors',pid=os.getpid(),token=secrets.token_hex(32))
         write(state/'active.json',lease);candidate.update(status='deploying',kind='collectors')
