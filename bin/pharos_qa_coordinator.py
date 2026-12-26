@@ -81,12 +81,21 @@ def candidate_path(state, batch):
 
 
 def check_source(state, candidate):
-    """Reject source snapshots that omit main or a previously deployed batch."""
+    """Preserve the consolidated main anchor and queue later commits without replacing a build's source."""
     repo = Path(candidate['repo'])
     clean(repo)
     if git(repo, 'rev-parse', 'HEAD') != candidate['revision']:
         raise ValueError('Checkout changed after consolidation; create and validate a new batch.')
-    ancestor(repo, current(repo), candidate['revision'])
+    latest=current(repo)
+    main=candidate.get('main_revision',latest)
+    ancestor(repo,main,candidate['revision'])
+    ancestor(repo,main,latest)
+    if latest!=main:
+        with locked(state,'queue.lock',wait=True):
+            queue=read(state/'queue.json',[])
+            if not any(item['revision']==latest for item in queue):
+                queue.append(dict(revision=latest,repo=str(repo),submitted_at=time.time()))
+                write(state/'queue.json',queue)
     deployed = read(state / 'deployed.json')
     if deployed:
         ancestor(repo, deployed['revision'], candidate['revision'])
@@ -139,7 +148,8 @@ def consolidate(args, state):
             subprocess.run(['git', '-C', str(repo), 'merge', '--abort'], check=False)
             raise ValueError(f'Integration conflict; queue retained, no deployment. Resolve in {repo}; starting revision was {original}.')
         batch = secrets.token_hex(12)
-        candidate = {'batch': batch, 'repo': str(repo), 'revision': git(repo, 'rev-parse', 'HEAD'), 'requests': queue, 'status': 'consolidated'}
+        candidate = {'batch': batch, 'repo': str(repo), 'revision': git(repo, 'rev-parse', 'HEAD'),
+                     'main_revision':main,'requests': queue, 'status': 'consolidated'}
         write(candidate_path(state, batch), candidate)
         write(state / 'integration.json', {'batch': batch, 'repo': str(repo), 'owner': os.environ.get('CODEX_THREAD_ID', 'integration operator')})
     return candidate
