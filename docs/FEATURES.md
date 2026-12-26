@@ -2,6 +2,8 @@
 
 Compact index of the playbooks, roles, and tags in `ops/`.
 
+The shared Proof QA coordinator also releases committed Python collector inputs to the enrolled local runner through the common integration lane. Collector-only releases retain the server package and app bundles and record the loaded collector revision separately. See the consolidated deployment workflow in [OPERATOR_RUNBOOK.md](OPERATOR_RUNBOOK.md).
+
 Use this as the quick command map. The **Complete Tag Index** and **Role Notes** sections below are the authoritative inventory checked by `ops/bin/check_features_sync.py`.
 
 `inventory/logicallight` is configured in `ops/ansible.cfg`, so the examples below omit `-i` unless you are intentionally overriding the default inventory.

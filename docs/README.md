@@ -2,6 +2,8 @@
 
 Documentation root for the `ops` repo.
 
+The operator runbook includes coordinated app/runtime deployment and collector-only releases to enrolled Proof runners.
+
 ## Core operator docs
 
 - [OPERATOR_RUNBOOK.md](OPERATOR_RUNBOOK.md): top-level operating workflow, shared Proof QA deployment queue and active-assessment holds, standard E2-medium/40 GiB provisioning profile, Proof operator credential provisioning and private local copies, dedicated auth Nginx tenant and Proof same-domain sign-in gateway, Spaceship DNS, Keycloak Compose service and isolated HTTPS subscription service with sandbox payments and real SMTP on the shared QA host

@@ -90,6 +90,9 @@ def check_source(state, candidate):
     deployed = read(state / 'deployed.json')
     if deployed:
         ancestor(repo, deployed['revision'], candidate['revision'])
+    collectors=read(state/'deployed-collectors.json')
+    if collectors:
+        ancestor(repo,collectors['revision'],candidate['revision'])
 
 
 def submit(args, state):
@@ -121,6 +124,10 @@ def consolidate(args, state):
             if deployed.get('repo'):
                 git(repo, 'fetch', deployed['repo'], deployed['revision'])
             refs.append(deployed['revision'])
+        collectors=read(state/'deployed-collectors.json')
+        if collectors:
+            git(repo,'fetch',collectors['repo'],collectors['revision'])
+            refs.append(collectors['revision'])
         for item in queue:
             git(repo, 'fetch', item['repo'], item['revision'])
             refs.append(item['revision'])
@@ -327,6 +334,109 @@ def deploy(args, state):
         return {'batch': args.batch, 'status': candidate['status'], 'revision': candidate['revision']}
 
 
+def changed_json_paths(before,after,prefix=()):
+    """Identify changed declarative owners without treating unrelated catalogue entries as release inputs."""
+    if before==after:return []
+    if isinstance(before,dict) and isinstance(after,dict):
+        result=[]
+        for key in sorted(before.keys()|after.keys()):
+            if key not in before or key not in after:result.append(prefix+(key,))
+            else:result.extend(changed_json_paths(before[key],after[key],prefix+(key,)))
+        return result
+    return [prefix]
+
+
+def json_projection(document,paths):
+    """Capture exact present or absent values for a release's declared JSON owners."""
+    result=[]
+    for path in paths:
+        value=document;present=True
+        for key in path:
+            if not isinstance(value,dict) or key not in value:present=False;break
+            value=value[key]
+        result.append(dict(path=list(path),present=present,value=value if present else None))
+    return result
+
+
+def deploy_collectors(args,state):
+    """Release exact committed collector inputs to an idle enrolled runner through the shared deployment lane."""
+    with locked(state):
+        require_unheld(state)
+        path=candidate_path(state,args.batch);candidate=read(path)
+        if not candidate or candidate['status']!='consolidated':
+            raise ValueError('Collector release requires a consolidated batch.')
+        check_source(state,candidate)
+        previous=read(state/'deployed-collectors.json') or read(state/'deployed.json')
+        if not previous:raise ValueError('Collector release requires an existing coordinated QA deployment.')
+        source=Path(candidate['repo']);repo=Path(args.runner_repo).resolve(strict=True)
+        runner=runner_input_path(Path(args.runner_state).resolve(strict=True)/'asvs-qa-runtime-inputs.json').parent
+        changed=git(source,'diff','--name-only',previous['revision'],candidate['revision']).splitlines()
+        def collector_input(name):
+            """Restrict runner delivery to Python assessment code and its declarative Proof inputs."""
+            return (name.startswith(('scripts/security_assurance/','tests/check/','tests/smoke/')) and name.endswith('.py')
+                or name.startswith('data/proof/') and name.endswith(('.json','.yml','.yaml')))
+        if any(not collector_input(name) and not name.endswith('.md') for name in changed):
+            raise ValueError('Batch changes app/runtime artifacts; use their coordinated deployment kind.')
+        inputs=[]
+        for name in changed:
+            if not collector_input(name):continue
+            raw=subprocess.check_output(['git','-C',str(source),'show',candidate['revision']+':'+name])
+            installed=repo/name
+            sha=hashlib.sha256(raw).hexdigest()
+            if installed.resolve(strict=True)!=installed:
+                raise ValueError('The collector input is aliased: '+name)
+            row=dict(path=name,sha256=sha,bytes=len(raw))
+            if name.endswith('.json'):
+                before=subprocess.run(['git','-C',str(source),'show',previous['revision']+':'+name],
+                    capture_output=True,check=False)
+                paths=changed_json_paths(json.loads(before.stdout) if before.returncode==0 else {},json.loads(raw))
+                expected=json_projection(json.loads(raw),paths)
+                if json_projection(read(installed),paths)!=expected:
+                    raise ValueError('The installed collector declaration differs in a released owner: '+name)
+                row['json_projection']=expected
+            elif digest(installed)!=sha:
+                raise ValueError('The enrolled collector checkout differs from the consolidated source: '+name)
+            inputs.append(row)
+        if not inputs:raise ValueError('The batch has no collector inputs to release.')
+        for result in (runner/'jobs').glob('*/results/*.json'):
+            if read(result,{}).get('status') in {'running','queued'}:
+                raise ValueError('Wait for the enrolled runner assessment before releasing collector code.')
+        if not args.owner_no_validation_reason.strip():
+            raise ValueError('Collector release without extra tests requires the explicit owner instruction.')
+        frozen=state/args.batch;frozen.mkdir(exist_ok=True)
+        receipt=dict(schema='pharos.qa.collector-release.v1',batch=args.batch,revision=candidate['revision'],
+            repo=str(source),runner_repo=str(repo),runner_state=str(runner),inputs=inputs,
+            validation_status='not-run',authority='explicit-owner-request',
+            owner_instruction=args.owner_no_validation_reason,server_artifacts_replaced=False)
+        write(frozen/'collector-release.json',receipt)
+        lease=dict(batch=args.batch,kind='collectors',pid=os.getpid(),token=secrets.token_hex(32))
+        write(state/'active.json',lease);candidate.update(status='deploying',kind='collectors')
+        write(path,candidate)
+        try:
+            write(runner/'collector-release.json',receipt)
+            expected=digest(runner/'collector-release.json');deadline=time.monotonic()+120
+            while True:
+                acknowledgement=read(runner/'collector-release-loaded.json',{})
+                if (acknowledgement.get('release_sha256')==expected
+                        and acknowledgement.get('revision')==candidate['revision']):break
+                if time.monotonic()>=deadline:
+                    raise ValueError('Collector release is retained, but the enrolled runner has not acknowledged loading it.')
+                time.sleep(1)
+            receipt.update(status='deployed',acknowledgement=acknowledgement,released_at=time.time())
+            write(state/'deployed-collectors.json',receipt)
+            write(frozen/'collector-release.json',receipt)
+            candidate.update(status='deployed',validation_status='not-run')
+            with locked(state,'queue.lock',wait=True):
+                completed={item['revision'] for item in candidate['requests']}
+                write(state/'queue.json',[item for item in read(state/'queue.json',[]) if item['revision'] not in completed])
+        except BaseException:
+            candidate['status']='failed'
+            raise
+        finally:
+            (state/'active.json').unlink(missing_ok=True);write(path,candidate)
+        return dict(batch=args.batch,status='deployed',kind='collectors',revision=candidate['revision'])
+
+
 def main():
     """Expose the queue, integration and exact-artifact deployment workflow."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -343,11 +453,16 @@ def main():
     sub = commands.add_parser('guard'); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--artifact', required=True)
     sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
     sub.add_argument('--owner-no-validation-reason', help='Use only for an explicit owner instruction to deploy this web0 QA batch without tests or validation; the report must say not-run.')
+    sub=commands.add_parser('deploy-collectors')
+    sub.add_argument('--batch',required=True);sub.add_argument('--runner-repo',required=True)
+    sub.add_argument('--runner-state',required=True);sub.add_argument('--owner-no-validation-reason',required=True)
     args = parser.parse_args()
     state = args.state.resolve()
     try:
         if args.command == 'status':
             result = {'pending': read(state / 'queue.json', []), 'integration': read(state / 'integration.json'), 'deployed': read(state / 'deployed.json'), 'hold': read(state / 'hold.json'), 'active': {k: v for k, v in (read(state / 'active.json', {}) or {}).items() if k != 'token'}}
+            result['deployed_collectors']={key:value for key,value in read(state/'deployed-collectors.json',{}).items()
+                if key not in {'inputs','owner_instruction'}}
             if result['integration']:
                 result['integration']['status'] = read(candidate_path(state, result['integration']['batch']), {}).get('status', 'unknown')
         else:
