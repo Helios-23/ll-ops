@@ -389,12 +389,22 @@ def deploy_collectors(args,state):
         changed=git(source,'diff','--name-only',previous['revision'],candidate['revision']).splitlines()
         deleted=set(git(source,'diff','--diff-filter=D','--name-only',previous['revision'],candidate['revision']).splitlines())
         retired_assessments=[name for name in changed if name in deleted and name.startswith('tests/') and name.endswith('.rs')]
+        runtime=read(state/'deployed.json',{})
+        deployed_runtime_inputs=[]
+        if runtime.get('kind')=='runtime':
+            ancestor(source,runtime['revision'],candidate['revision'])
+            for name in changed:
+                if not name.startswith('src/') or not name.endswith('.rs'):continue
+                deployed=git(source,'ls-tree',runtime['revision'],'--',name)
+                if deployed and deployed==git(source,'ls-tree',candidate['revision'],'--',name):
+                    deployed_runtime_inputs.append(name)
         def collector_input(name):
             """Restrict runner delivery to Python assessments, their browser helpers and declarative Proof inputs."""
             return (name.startswith(('scripts/security_assurance/','tests/check/','tests/smoke/')) and name.endswith('.py')
                 or name.startswith('tests/check/') and name.endswith('.mjs')
                 or name.startswith('data/proof/') and name.endswith(('.json','.yml','.yaml')))
-        if any(not collector_input(name) and not name.endswith('.md') and name not in retired_assessments for name in changed):
+        if any(not collector_input(name) and not name.endswith('.md')
+                and name not in retired_assessments and name not in deployed_runtime_inputs for name in changed):
             raise ValueError('Batch changes app/runtime artifacts; use their coordinated deployment kind.')
         installed_root=repo;retained=None
         if (source/'scripts/security_assurance/frozen_assessment.py').is_file():
@@ -442,6 +452,9 @@ def deploy_collectors(args,state):
         if validation['status']=='not-run':receipt['owner_instruction']=validation['owner_instruction']
         if retained is not None:receipt['retained_collectors']=retained
         if retired_assessments:receipt['retired_assessments']=retired_assessments
+        if deployed_runtime_inputs:
+            receipt['coordinated_runtime']=dict(revision=runtime['revision'],batch=runtime['batch'],
+                unchanged_source_inputs=deployed_runtime_inputs)
         write(frozen/'collector-release.json',receipt)
         lease=dict(batch=args.batch,kind='collectors',pid=os.getpid(),token=secrets.token_hex(32))
         write(state/'active.json',lease);candidate.update(status='deploying',kind='collectors')
