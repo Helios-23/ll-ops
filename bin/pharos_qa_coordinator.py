@@ -372,8 +372,9 @@ def deploy_collectors(args,state):
         runner=runner_input_path(Path(args.runner_state).resolve(strict=True)/'asvs-qa-runtime-inputs.json').parent
         changed=git(source,'diff','--name-only',previous['revision'],candidate['revision']).splitlines()
         def collector_input(name):
-            """Restrict runner delivery to Python assessment code and its declarative Proof inputs."""
+            """Restrict runner delivery to Python assessments, their browser helpers and declarative Proof inputs."""
             return (name.startswith(('scripts/security_assurance/','tests/check/','tests/smoke/')) and name.endswith('.py')
+                or name.startswith('tests/check/') and name.endswith('.mjs')
                 or name.startswith('data/proof/') and name.endswith(('.json','.yml','.yaml')))
         if any(not collector_input(name) and not name.endswith('.md') for name in changed):
             raise ValueError('Batch changes app/runtime artifacts; use their coordinated deployment kind.')
