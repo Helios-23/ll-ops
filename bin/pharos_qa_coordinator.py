@@ -358,6 +358,21 @@ def json_projection(document,paths):
     return result
 
 
+def collector_validation(args,revision):
+    """Bind completed collector validation or an explicit omitted-validation instruction."""
+    location=getattr(args,'validation',None)
+    reason=getattr(args,'owner_no_validation_reason',None)
+    if location:
+        if reason:raise ValueError('Choose completed validation or the explicit owner waiver, not both.')
+        report=read(Path(location))
+        if not isinstance(report,dict) or report.get('status')!='pass' or report.get('source_revision')!=revision:
+            raise ValueError('Collector validation must pass against the exact consolidated revision.')
+        return report
+    if not reason or not reason.strip():
+        raise ValueError('Collector release requires completed validation or the explicit owner instruction.')
+    return dict(status='not-run',source_revision=revision,authority='explicit-owner-request',owner_instruction=reason.strip())
+
+
 def deploy_collectors(args,state):
     """Release exact committed collector inputs to an idle enrolled runner through the shared deployment lane."""
     with locked(state):
@@ -366,6 +381,7 @@ def deploy_collectors(args,state):
         if not candidate or candidate['status']!='consolidated':
             raise ValueError('Collector release requires a consolidated batch.')
         check_source(state,candidate)
+        validation=collector_validation(args,candidate['revision'])
         previous=read(state/'deployed-collectors.json') or read(state/'deployed.json')
         if not previous:raise ValueError('Collector release requires an existing coordinated QA deployment.')
         source=Path(candidate['repo']);repo=Path(args.runner_repo).resolve(strict=True)
@@ -417,13 +433,13 @@ def deploy_collectors(args,state):
         for result in (runner/'jobs').glob('*/results/*.json'):
             if read(result,{}).get('status') in {'running','queued'}:
                 raise ValueError('Wait for the enrolled runner assessment before releasing collector code.')
-        if not args.owner_no_validation_reason.strip():
-            raise ValueError('Collector release without extra tests requires the explicit owner instruction.')
         frozen=state/args.batch;frozen.mkdir(exist_ok=True)
+        write(frozen/'collector-validation.json',validation)
         receipt=dict(schema='pharos.qa.collector-release.v1',batch=args.batch,revision=candidate['revision'],
             repo=str(source),runner_repo=str(repo),runner_state=str(runner),inputs=inputs,
-            validation_status='not-run',authority='explicit-owner-request',
-            owner_instruction=args.owner_no_validation_reason,server_artifacts_replaced=False)
+            validation_status=validation['status'],authority=validation.get('authority','local-validation'),
+            validation_sha256=digest(frozen/'collector-validation.json'),server_artifacts_replaced=False)
+        if validation['status']=='not-run':receipt['owner_instruction']=validation['owner_instruction']
         if retained is not None:receipt['retained_collectors']=retained
         if retired_assessments:receipt['retired_assessments']=retired_assessments
         write(frozen/'collector-release.json',receipt)
@@ -473,7 +489,10 @@ def main():
     sub.add_argument('--owner-no-validation-reason', help='Use only for an explicit owner instruction to deploy this web0 QA batch without tests or validation; the report must say not-run.')
     sub=commands.add_parser('deploy-collectors')
     sub.add_argument('--batch',required=True);sub.add_argument('--runner-repo',required=True)
-    sub.add_argument('--runner-state',required=True);sub.add_argument('--owner-no-validation-reason',required=True)
+    sub.add_argument('--runner-state',required=True)
+    authority=sub.add_mutually_exclusive_group(required=True)
+    authority.add_argument('--validation',help='Passing local collector validation bound to the consolidated source revision.')
+    authority.add_argument('--owner-no-validation-reason')
     args = parser.parse_args()
     state = args.state.resolve()
     try:

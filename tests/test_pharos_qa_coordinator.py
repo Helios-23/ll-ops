@@ -85,6 +85,20 @@ class CoordinatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'shared QA coordinator'):
             c.guard(SimpleNamespace(kind='app', artifact='/missing'), self.state)
 
+    def test_collector_validation_preserves_real_status_and_exact_revision(self):
+        revision='a'*40
+        report=self.root/'collector-validation.json'
+        args=SimpleNamespace(validation=str(report),owner_no_validation_reason=None)
+        for status,source,valid in [('pass',revision,True),('not-run',revision,False),('pass','b'*40,False)]:
+            c.write(report,dict(status=status,source_revision=source))
+            if valid:self.assertEqual(c.collector_validation(args,revision)['status'],'pass')
+            else:
+                with self.assertRaisesRegex(ValueError,'exact consolidated revision'):c.collector_validation(args,revision)
+        args.validation=None
+        with self.assertRaisesRegex(ValueError,'requires completed validation'):c.collector_validation(args,revision)
+        args.owner_no_validation_reason='Explicit owner instruction'
+        self.assertEqual(c.collector_validation(args,revision)['status'],'not-run')
+
     def test_dirty_or_older_source_cannot_deploy(self):
         batch = self.batch()
         args = self.deployment(batch)
