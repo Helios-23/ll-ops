@@ -186,7 +186,7 @@ A shared deployment hold protects an active QA assessment without blocking fix s
 
 An explicit owner request to omit QA tests and validation can be recorded for one deployment with `--owner-no-validation-reason`. The batch retains a `not-run` report and the owner instruction while preserving consolidation, exact artifact identity, locking and rollback.
 
-bin/pharos_qa_coordinator.py provides a shared committed-fix queue, integration batches, exact-artifact validation binding and serialized web0 deployment through deploy.yml. The pharos_app_deploy and pharos_deploy roles require an active coordinator lease for Proof app and runtime promotion on web0. Runtime-only batches preserve installed apps. See OPERATOR_RUNBOOK.md for submission, consolidation, validation and deployment commands.
+bin/pharos_qa_coordinator.py provides a shared committed-fix queue, integration batches, exact-artifact validation binding and serialized web0 deployment through deploy.yml. The pharos_app_deploy and pharos_deploy roles require an active coordinator lease for Proof app and runtime promotion on web0. Runtime-only batches preserve installed apps. Collector releases can follow an already deployed Proof app revision while retaining its exact source blobs; they do not replace the app or permit newer app changes. See OPERATOR_RUNBOOK.md for submission, consolidation, validation and deployment commands.
 
 ### Local dependency manifests
 

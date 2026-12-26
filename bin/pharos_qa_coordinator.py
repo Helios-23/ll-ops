@@ -401,6 +401,7 @@ def deploy_collectors(args,state):
         retired_assessments=[name for name in changed if name in deleted and name.startswith('tests/') and name.endswith('.rs')]
         runtime=read(state/'deployed.json',{})
         deployed_runtime_inputs=[]
+        deployed_app_inputs=[]
         if runtime.get('kind')=='runtime':
             ancestor(source,runtime['revision'],candidate['revision'])
             for name in changed:
@@ -408,13 +409,23 @@ def deploy_collectors(args,state):
                 deployed=git(source,'ls-tree',runtime['revision'],'--',name)
                 if deployed and deployed==git(source,'ls-tree',candidate['revision'],'--',name):
                     deployed_runtime_inputs.append(name)
+        if runtime.get('kind')=='app':
+            ancestor(source,runtime['revision'],candidate['revision'])
+            for name in changed:
+                if not name.startswith('apps/proof_spa/'):continue
+                # The app archive has already been promoted by its own lane.
+                # A collector follow-up may retain those exact source bytes,
+                # including a source path already retired by that deployment.
+                if git(source,'ls-tree',runtime['revision'],'--',name)==git(source,'ls-tree',candidate['revision'],'--',name):
+                    deployed_app_inputs.append(name)
         def collector_input(name):
             """Restrict runner delivery to Python assessments, their browser helpers and declarative Proof inputs."""
             return (name.startswith(('scripts/security_assurance/','tests/check/','tests/smoke/')) and name.endswith('.py')
                 or name.startswith('tests/check/') and name.endswith('.mjs')
                 or name.startswith('data/proof/') and name.endswith(('.json','.yml','.yaml')))
         if any(not collector_input(name) and not name.endswith('.md')
-                and name not in retired_assessments and name not in deployed_runtime_inputs for name in changed):
+                and name not in retired_assessments and name not in deployed_runtime_inputs
+                and name not in deployed_app_inputs for name in changed):
             raise ValueError('Batch changes app/runtime artifacts; use their coordinated deployment kind.')
         installed_root=repo;retained=None
         if (source/'scripts/security_assurance/frozen_assessment.py').is_file():
@@ -465,6 +476,9 @@ def deploy_collectors(args,state):
         if deployed_runtime_inputs:
             receipt['coordinated_runtime']=dict(revision=runtime['revision'],batch=runtime['batch'],
                 unchanged_source_inputs=deployed_runtime_inputs)
+        if deployed_app_inputs:
+            receipt['coordinated_app']=dict(revision=runtime['revision'],batch=runtime['batch'],
+                unchanged_source_inputs=deployed_app_inputs)
         write(frozen/'collector-release.json',receipt)
         lease=dict(batch=args.batch,kind='collectors',pid=os.getpid(),token=secrets.token_hex(32))
         write(state/'active.json',lease);candidate.update(status='deploying',kind='collectors')
