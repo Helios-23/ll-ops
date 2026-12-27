@@ -24,6 +24,7 @@
   delegate_to: localhost
   become: false
   changed_when: false
+  register: pharos_runtime_lease
   when: inventory_hostname == 'web0'
 
 - name: Resolve Pharos package source from build output
@@ -141,6 +142,22 @@
   loop: "{{ pharos_deploy_release_files.results }}"
   loop_control:
     label: "{{ item.item }}"
+
+- name: Verify existing QA databases against the staged runtime before changing services
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path + '/files/verify_runtime_migrations.py') }}"
+      - "{{ ll_repo }}/{{ pharos_deploy_package_name }}"
+      - "{{ (pharos_runtime_lease.stdout | from_json).package_sha256 }}"
+      - "{{ (pharos_runtime_lease.stdout | from_json).migration_sources.sha256 }}"
+      - "{{ pharos_deploy_owner }}"
+      - "{{ pharos_deploy_group }}"
+    stdin: "{{ lookup('ansible.builtin.file', (pharos_runtime_lease.stdout | from_json).migration_sources.path) }}"
+    stdin_add_newline: false
+  changed_when: false
+  when: inventory_hostname == 'web0'
 
 - name: Ensure Pharos systemd override directory exists
   ansible.builtin.file:

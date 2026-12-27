@@ -1,5 +1,6 @@
 """Consolidate committed fixes and serialize validated web0 Proof deployments."""
 import argparse
+import base64
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -268,6 +269,26 @@ def release_hold(args, state):
     return value
 
 
+def freeze_migration_sources(candidate, frozen):
+    """Bind only committed compiler inputs to the runtime lease, excluding local configuration."""
+    repo, revision = candidate['repo'], candidate['revision']
+    paths = git(repo, 'ls-tree', '-r', '--name-only', revision, '--', 'apps').splitlines()
+    sources = {}
+    for path in paths:
+        match = re.fullmatch(r'apps/([a-zA-Z0-9_-]+)/(pharos\.app\.yml|data/contracts/database\.yml)', path)
+        if not match:
+            continue
+        app, name = match.groups()
+        blob = subprocess.check_output(['git', '-C', repo, 'cat-file', 'blob', f'{revision}:{path}'])
+        sources.setdefault(app, {})[name] = blob.decode()
+    if not sources:
+        raise ValueError('Runtime deployment requires committed app migration sources.')
+    target = frozen / 'migration-sources.b64'
+    target.write_bytes(base64.b64encode(json.dumps(sources).encode()))
+    target.chmod(0o600)
+    return {'path': str(target), 'sha256': digest(target)}
+
+
 def guard(args, state):
     """Permit a role only while its exact artifact is owned by an active batch."""
     require_unheld(state)
@@ -277,7 +298,13 @@ def guard(args, state):
     os.kill(lease['pid'], 0)
     if args.kind != lease['kind'] or str(Path(args.artifact).resolve()) != lease['artifact'] or digest(args.artifact) != lease['sha256']:
         raise ValueError('Deployment input differs from the validated coordinator artifact.')
-    return {'batch': lease['batch'], 'authorized': True}
+    result = {'batch': lease['batch'], 'authorized': True}
+    if args.kind == 'runtime':
+        sources = lease.get('migration_sources')
+        if not sources or digest(sources['path']) != sources['sha256']:
+            raise ValueError('Runtime deployment requires the intact migration sources from its batch.')
+        result.update(migration_sources=sources, package_sha256=lease['sha256'])
+    return result
 
 
 def verify_login_archive(artifact, app_id, report, state, variables):
@@ -362,6 +389,8 @@ def deploy(args, state):
         consumers = [runner_input_path(item) for item in read(state / 'runtime-input-consumers.json', [])] if args.kind == 'runtime' else []
         runtime_inputs = freeze_runtime_inputs(candidate, variables, frozen) if consumers else None
         lease = {'batch': args.batch, 'kind': args.kind, 'artifact': str(target), 'sha256': sha, 'pid': os.getpid(), 'token': secrets.token_hex(32)}
+        if args.kind == 'runtime':
+            lease['migration_sources'] = freeze_migration_sources(candidate, frozen)
         write(state / 'active.json', lease)
         candidate.update(status='deploying', sha256=sha, validation_status=report['status'])
         if waived:

@@ -188,6 +188,8 @@ An explicit owner request to omit QA tests and validation can be recorded for on
 
 bin/pharos_qa_coordinator.py provides a shared committed-fix queue, integration batches, exact-artifact validation binding and serialized web0 deployment through deploy.yml. The pharos_app_deploy and pharos_deploy roles require an active coordinator lease for Proof app and runtime promotion on web0. Runtime-only batches preserve installed apps. Collector releases can follow an already deployed Proof app revision while retaining its exact source blobs; they do not replace the app or permit newer app changes. See OPERATOR_RUNBOOK.md for submission, consolidation, validation and deployment commands.
 
+Every web0 runtime promotion requires a migration preflight against existing QA databases. The coordinator binds committed app declarations to the package lease. The staged runtime verifies each installed database and compiles its own required migrations. Missing declarations, unapplied migrations, checksum differences and unavailable databases block promotion before service changes. The local validation waiver leaves this gate mandatory.
+
 ### Local dependency manifests
 
 requirements.yml declares pinned Ansible collections, including their transitive dependencies, for ansible-galaxy collection install. It is a dependency manifest rather than a playbook. tf/.terraform.lock.hcl records the selected Terraform provider versions and verified package hashes for workstation initialization.

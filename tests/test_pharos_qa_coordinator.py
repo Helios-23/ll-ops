@@ -1,5 +1,6 @@
 """Exercise cross-chat consolidation, stale rejection and exact-artifact leases."""
 import importlib.util
+import base64
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('coordinator', ROOT / 'bin/pharos_qa_coordinator.py')
 c = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
+spec = importlib.util.spec_from_file_location(
+    'migration_gate', ROOT / 'roles/pharos_deploy/files/verify_runtime_migrations.py')
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
 
 
 class CoordinatorTests(unittest.TestCase):
@@ -206,6 +211,132 @@ class CoordinatorTests(unittest.TestCase):
             self.assertLessEqual(gate, 1)
             self.assertEqual(tasks[gate]['delegate_to'], 'localhost')
             self.assertIn('PHAROS_QA_COORDINATOR_LEASE', tasks[gate]['environment'])
+
+    def test_runtime_lease_binds_committed_migration_inputs_even_with_waiver(self):
+        path = self.repo / 'apps/ucal'
+        path.mkdir(parents=True)
+        self.commit('apps/ucal/pharos.app.yml', 'app_id: ucal\n')
+        (path / 'app.conf').write_text('local configuration only')
+        batch = self.batch()
+        args = self.deployment(batch)
+        args.kind = 'runtime'
+        args.owner_no_validation_reason = 'owner waived local tests'
+        package = self.root / 'runtime.deb'
+        package.write_bytes(b'package')
+        c.write(Path(args.vars), {'pharos_deploy_package_src': str(package)})
+        c.write(Path(args.validation), {'status': 'not-run', 'authority': 'explicit-owner-request',
+                                        'source_revision': batch['revision'], 'package_sha256': c.digest(package)})
+        original = subprocess.run
+
+        def deploy(*command, **kwargs):
+            if command[0][0] != 'ansible-playbook':
+                return original(*command, **kwargs)
+            lease = c.read(self.state / 'active.json')
+            request = SimpleNamespace(kind='runtime', artifact=lease['artifact'])
+            with patch.dict(os.environ, kwargs['env']):
+                result = c.guard(request, self.state)
+                sources = Path(result['migration_sources']['path'])
+                self.assertEqual(json.loads(base64.b64decode(sources.read_bytes())),
+                                 {'ucal': {'pharos.app.yml': 'app_id: ucal\n'}})
+                sources.write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError, 'intact migration sources'):
+                    c.guard(request, self.state)
+            raise subprocess.CalledProcessError(1, 'ansible')
+
+        with patch.object(subprocess, 'run', side_effect=deploy):
+            with self.assertRaises(subprocess.CalledProcessError):
+                c.deploy(args, self.state)
+
+
+class RuntimeMigrationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.apps = self.root / 'installed'
+        self.config = self.root / 'pharos.conf'
+        self.config.write_text(f'apps_dir={self.apps}\n')
+        self.inputs = {}
+        self.required = {}
+        for app in ('architect', 'ucal'):
+            root = self.apps / app
+            (root / 'data/contracts').mkdir(parents=True)
+            c.write(root / 'pharos.app.json', {'app_id': app, 'database': {'migration_contract': gate.CONTRACT}})
+            (root / 'app.conf').write_text('db_backend=postgresql\n')
+            self.inputs[app] = {'pharos.app.yml': f'app_id: {app}', gate.SOURCE: 'source'}
+            self.required[app] = {'v1': 'one', 'pharos_session_deadline_v2': 'two'}
+            self.contract(root, app, self.required[app])
+        (self.apps / 'static').mkdir()
+        c.write(self.apps / 'static/pharos.app.json', {'app_id': 'static'})
+        self.calls = []
+        self.unavailable = None
+        self.pending = None
+
+    def contract(self, root, app, rows):
+        path = root / gate.CONTRACT
+        path.parent.mkdir(parents=True, exist_ok=True)
+        c.write(path, {'schema': {'app_id': app}, 'migrations': [
+            {'id': key, 'checksum': value} for key, value in rows.items()]})
+
+    def run_command(self, command, **kwargs):
+        self.assertIn('verify', command)
+        self.assertNotIn('apply', command)
+        app = command[command.index('app') + 1]
+        root = Path(command[command.index('--app-dir') + 1])
+        self.assertEqual((root / 'app.conf').resolve(), self.apps / app / 'app.conf')
+        self.calls.append(app)
+        if root != self.apps / app:
+            target = Path(command[command.index('--build-dir') + 1]) / 'apps' / app
+            self.contract(target, app, self.required[app])
+        report = {'status': 'verified', 'app_id': app, 'backend': 'postgresql'}
+        failed = app == self.unavailable or (app == self.pending and root != self.apps / app)
+        return subprocess.CompletedProcess(command, int(failed), json.dumps(report).encode())
+
+    def check(self):
+        with patch.object(gate, 'CONFIG', self.config), patch.object(gate.os, 'chown'), \
+                patch.object(gate, 'service_ids', return_value=(1, 1)), \
+                patch.object(subprocess, 'run', side_effect=self.run_command):
+            return gate.check_apps(self.root / 'binary', self.inputs, self.root / 'work', 'pharos', 'pharos')
+
+    def test_checks_both_contracts_for_each_database_and_skips_static_app(self):
+        self.contract(self.apps / 'architect', 'architect', {**self.required['architect'], 'extra': 'three'})
+        self.assertEqual(self.check(), ['architect', 'ucal'])
+        self.assertEqual(self.calls, ['architect', 'architect', 'ucal', 'ucal'])
+
+    def test_installed_v1_contract_cannot_hide_candidate_v2(self):
+        self.contract(self.apps / 'ucal', 'ucal', {'v1': 'one'})
+        with self.assertRaisesRegex(ValueError, 'ucal: .*pharos_session_deadline_v2'):
+            self.check()
+
+    def test_changed_migration_checksum_blocks_promotion(self):
+        self.required['architect']['v1'] = 'different'
+        with self.assertRaisesRegex(ValueError, 'architect: .*v1'):
+            self.check()
+
+    def test_unavailable_database_blocks_promotion(self):
+        self.unavailable = 'ucal'
+        with self.assertRaisesRegex(ValueError, 'ucal: installed database'):
+            self.check()
+
+    def test_missing_database_ledger_entry_blocks_matching_manifests(self):
+        self.pending = 'ucal'
+        with self.assertRaisesRegex(ValueError, 'ucal: database does not satisfy'):
+            self.check()
+
+    def test_missing_sources_block_promotion(self):
+        self.inputs.pop('ucal')
+        with self.assertRaisesRegex(ValueError, 'ucal: missing'):
+            self.check()
+
+    def test_preflight_precedes_service_mutations(self):
+        import yaml
+        tasks = yaml.safe_load((ROOT / 'roles/pharos_deploy/tasks/main.yml').read_text())
+        names = [task['name'] for task in tasks]
+        index = names.index('Verify existing QA databases against the staged runtime before changing services')
+        self.assertGreater(index, names.index('Require every pinned runtime package to match its content identity'))
+        self.assertLess(index, names.index('Ensure Pharos systemd override directory exists'))
+        self.assertEqual(tasks[index]['when'], "inventory_hostname == 'web0'")
+        self.assertNotIn('ignore_errors', tasks[index])
 
 
 if __name__ == '__main__':
