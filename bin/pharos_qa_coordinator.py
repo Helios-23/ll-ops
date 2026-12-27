@@ -383,6 +383,25 @@ def collector_validation(args,revision):
     return dict(status='not-run',source_revision=revision,authority='explicit-owner-request',owner_instruction=reason.strip())
 
 
+def deployed_kind(state,kind):
+    """Recover the latest successful artifact of one kind, independently of later app or runtime promotions."""
+    key='pharos_app_deploy_archive_path' if kind=='app' else 'pharos_deploy_package_src'
+    candidates=[]
+    for path in state.glob('*.json'):
+        if len(path.stem)!=24 or any(char not in '0123456789abcdef' for char in path.stem):continue
+        candidate=read(path,{})
+        if candidate.get('status')!='deployed':continue
+        variables=read(state/path.stem/'vars.json',{})
+        artifact=variables.get(key)
+        if not artifact:continue
+        candidates.append((path.stat().st_mtime_ns,candidate,Path(artifact)))
+    if not candidates:return {}
+    _,candidate,artifact=max(candidates,key=lambda item:item[0])
+    if not artifact.is_file() or digest(artifact)!=candidate.get('sha256'):
+        raise ValueError('The latest deployed '+kind+' artifact no longer matches its frozen coordinator identity.')
+    return dict(candidate,kind=kind)
+
+
 def deploy_collectors(args,state):
     """Release exact committed collector inputs to an idle enrolled runner through the shared deployment lane."""
     with locked(state):
@@ -399,7 +418,8 @@ def deploy_collectors(args,state):
         changed=git(source,'diff','--name-only',previous['revision'],candidate['revision']).splitlines()
         deleted=set(git(source,'diff','--diff-filter=D','--name-only',previous['revision'],candidate['revision']).splitlines())
         retired_assessments=[name for name in changed if name in deleted and name.startswith('tests/') and name.endswith('.rs')]
-        runtime=read(state/'deployed.json',{})
+        runtime=deployed_kind(state,'runtime')
+        app=deployed_kind(state,'app')
         deployed_runtime_inputs=[]
         deployed_app_inputs=[]
         if runtime.get('kind')=='runtime':
@@ -409,14 +429,14 @@ def deploy_collectors(args,state):
                 deployed=git(source,'ls-tree',runtime['revision'],'--',name)
                 if deployed and deployed==git(source,'ls-tree',candidate['revision'],'--',name):
                     deployed_runtime_inputs.append(name)
-        if runtime.get('kind')=='app':
-            ancestor(source,runtime['revision'],candidate['revision'])
+        if app.get('kind')=='app':
+            ancestor(source,app['revision'],candidate['revision'])
             for name in changed:
                 if not name.startswith('apps/proof_spa/'):continue
                 # The app archive has already been promoted by its own lane.
                 # A collector follow-up may retain those exact source bytes,
                 # including a source path already retired by that deployment.
-                if git(source,'ls-tree',runtime['revision'],'--',name)==git(source,'ls-tree',candidate['revision'],'--',name):
+                if git(source,'ls-tree',app['revision'],'--',name)==git(source,'ls-tree',candidate['revision'],'--',name):
                     deployed_app_inputs.append(name)
         def collector_input(name):
             """Restrict runner delivery to Python assessments, their browser helpers and declarative Proof inputs."""
