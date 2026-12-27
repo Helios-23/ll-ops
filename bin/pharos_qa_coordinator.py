@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -416,6 +417,9 @@ def deploy_collectors(args,state):
         source=Path(candidate['repo']);repo=Path(args.runner_repo).resolve(strict=True)
         runner=runner_input_path(Path(args.runner_state).resolve(strict=True)/'asvs-qa-runtime-inputs.json').parent
         changed=git(source,'diff','--name-only',previous['revision'],candidate['revision']).splitlines()
+        # Keep deferred app changes visible to subsequent releases until their
+        # own artifact has been promoted. They are never collector inputs.
+        changed=sorted(set(changed)|set(previous.get('deferred_templates',[])))
         deleted=set(git(source,'diff','--diff-filter=D','--name-only',previous['revision'],candidate['revision']).splitlines())
         retired_assessments=[name for name in changed if name in deleted and name.startswith('tests/') and name.endswith('.rs')]
         runtime=deployed_kind(state,'runtime')
@@ -447,15 +451,24 @@ def deploy_collectors(args,state):
                 or name.startswith('tests/check/') and name.endswith('.mjs')
                 or name.startswith('data/proof/') and name.endswith(('.json','.yml','.yaml'))
                 or name.startswith('tests/check/inputs/') and name.endswith('.json'))
+        prior_deferred=set(previous.get('deferred_templates',[]))-set(retained_app_source_inputs)
+        deferred=sorted(prior_deferred|set(getattr(args,'defer_template',[]) or []))
+        for name in deferred:
+            if (name not in changed or name in retained_app_source_inputs
+                    or not re.fullmatch(r'apps/(?!proof_spa/)[a-zA-Z0-9_-]+/templates/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.html',name)
+                    or not git(source,'ls-tree',candidate['revision'],'--',name).startswith('100644 blob ')):
+                raise ValueError('Only a changed, regular non-Proof app template may be deferred.')
         if any(not collector_input(name) and not name.endswith('.md')
                 and name not in retired_assessments and name not in deployed_runtime_inputs
-                and name not in deployed_app_inputs and name not in retained_app_source_inputs for name in changed):
+                and name not in deployed_app_inputs and name not in retained_app_source_inputs
+                and name not in deferred for name in changed):
             raise ValueError('Batch changes app/runtime artifacts; use their coordinated deployment kind.')
         installed_root=repo;retained=None
         if (source/'scripts/security_assurance/frozen_assessment.py').is_file():
             retained=json.loads(subprocess.check_output([sys.executable,
                 str(source/'scripts/security_assurance/collector_snapshot.py'),
-                '--state',str(runner),'--source',str(repo),'--revision',candidate['revision']],text=True,timeout=180))
+                '--state',str(runner),'--source',str(repo),'--revision',candidate['revision'],
+                *[arg for name in deferred for arg in ('--exclude-template',name)]],text=True,timeout=180))
             installed_root=Path(retained['toolkit'])
             if (not installed_root.is_relative_to(runner/'collector-toolkits')
                     or installed_root.resolve(strict=True)!=installed_root
@@ -464,6 +477,11 @@ def deploy_collectors(args,state):
             manifest=read(installed_root/'COLLECTOR-INPUTS.json')
             if manifest.get('origin')!=str(repo) or manifest.get('revision')!=candidate['revision']:
                 raise ValueError('The retained collector release differs from its enrolled source or consolidated revision.')
+            if manifest.get('excluded_templates',[])!=deferred or any(
+                    (installed_root/name).exists() or (installed_root/name).is_symlink() for name in deferred):
+                raise ValueError('The retained toolkit contains a deferred app template.')
+        elif deferred:
+            raise ValueError('Deferring an app template requires a frozen collector toolkit.')
         inputs=[]
         for name in changed:
             if not collector_input(name):continue
@@ -496,6 +514,7 @@ def deploy_collectors(args,state):
             validation_sha256=digest(frozen/'collector-validation.json'),server_artifacts_replaced=False)
         if validation['status']=='not-run':receipt['owner_instruction']=validation['owner_instruction']
         if retained is not None:receipt['retained_collectors']=retained
+        if deferred:receipt['deferred_templates']=deferred
         if retired_assessments:receipt['retired_assessments']=retired_assessments
         if deployed_runtime_inputs:
             receipt['coordinated_runtime']=dict(revision=runtime['revision'],batch=runtime['batch'],
@@ -503,7 +522,7 @@ def deploy_collectors(args,state):
         if retained_app_source_inputs:
             receipt['retained_app_source_inputs']=dict(source_revision=runtime['revision'],paths=retained_app_source_inputs,app_artifacts_replaced=False)
         if deployed_app_inputs:
-            receipt['coordinated_app']=dict(revision=runtime['revision'],batch=runtime['batch'],
+            receipt['coordinated_app']=dict(revision=app['revision'],batch=app['batch'],
                 unchanged_source_inputs=deployed_app_inputs)
         write(frozen/'collector-release.json',receipt)
         lease=dict(batch=args.batch,kind='collectors',pid=os.getpid(),token=secrets.token_hex(32))
@@ -551,6 +570,8 @@ def main():
     sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
     sub.add_argument('--owner-no-validation-reason', help='Use only for an explicit owner instruction to deploy this web0 QA batch without tests or validation; the report must say not-run.')
     sub=commands.add_parser('deploy-collectors')
+    sub.add_argument('--defer-template', action='append', default=[],
+                     help='Keep an individual pending non-Proof HTML template outside the frozen collector toolkit.')
     sub.add_argument('--batch',required=True);sub.add_argument('--runner-repo',required=True)
     sub.add_argument('--runner-state',required=True)
     authority=sub.add_mutually_exclusive_group(required=True)
