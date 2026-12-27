@@ -421,14 +421,17 @@ def deploy_collectors(args,state):
         runtime=deployed_kind(state,'runtime')
         app=deployed_kind(state,'app')
         deployed_runtime_inputs=[]
+        retained_app_source_inputs=[]
         deployed_app_inputs=[]
         if runtime.get('kind')=='runtime':
             ancestor(source,runtime['revision'],candidate['revision'])
             for name in changed:
-                if not name.startswith('src/') or not name.endswith('.rs'):continue
+                runtime_source=name.startswith('src/') and name.endswith('.rs')
+                app_source=name.startswith('apps/') and not name.startswith('apps/proof_spa/')
+                if not runtime_source and not app_source:continue
                 deployed=git(source,'ls-tree',runtime['revision'],'--',name)
                 if deployed and deployed==git(source,'ls-tree',candidate['revision'],'--',name):
-                    deployed_runtime_inputs.append(name)
+                    (deployed_runtime_inputs if runtime_source else retained_app_source_inputs).append(name)
         if app.get('kind')=='app':
             ancestor(source,app['revision'],candidate['revision'])
             for name in changed:
@@ -442,10 +445,11 @@ def deploy_collectors(args,state):
             """Restrict runner delivery to Python assessments, their browser helpers and declarative Proof inputs."""
             return (name.startswith(('scripts/security_assurance/','tests/check/','tests/smoke/')) and name.endswith('.py')
                 or name.startswith('tests/check/') and name.endswith('.mjs')
-                or name.startswith('data/proof/') and name.endswith(('.json','.yml','.yaml')))
+                or name.startswith('data/proof/') and name.endswith(('.json','.yml','.yaml'))
+                or name.startswith('tests/check/inputs/') and name.endswith('.json'))
         if any(not collector_input(name) and not name.endswith('.md')
                 and name not in retired_assessments and name not in deployed_runtime_inputs
-                and name not in deployed_app_inputs for name in changed):
+                and name not in deployed_app_inputs and name not in retained_app_source_inputs for name in changed):
             raise ValueError('Batch changes app/runtime artifacts; use their coordinated deployment kind.')
         installed_root=repo;retained=None
         if (source/'scripts/security_assurance/frozen_assessment.py').is_file():
@@ -496,6 +500,8 @@ def deploy_collectors(args,state):
         if deployed_runtime_inputs:
             receipt['coordinated_runtime']=dict(revision=runtime['revision'],batch=runtime['batch'],
                 unchanged_source_inputs=deployed_runtime_inputs)
+        if retained_app_source_inputs:
+            receipt['retained_app_source_inputs']=dict(source_revision=runtime['revision'],paths=retained_app_source_inputs,app_artifacts_replaced=False)
         if deployed_app_inputs:
             receipt['coordinated_app']=dict(revision=runtime['revision'],batch=runtime['batch'],
                 unchanged_source_inputs=deployed_app_inputs)
