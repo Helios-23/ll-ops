@@ -12,7 +12,11 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import time
+
+LOGIN_APPS = frozenset({'architect', 'commerce_spa', 'dynamic_app', 'menu_spa', 'todo_list', 'ucal'})
+LOGIN_MIGRATION = 'pharos_session_deadline_v2'
 
 
 def run(*args, cwd=None):
@@ -89,6 +93,8 @@ def check_source(state, candidate):
         raise ValueError('Checkout changed after consolidation; create and validate a new batch.')
     latest=current(repo)
     main=candidate.get('main_revision',latest)
+    if not git(repo, 'branch', '--show-current'):
+        ancestor(repo,latest,candidate['revision'])
     ancestor(repo,main,candidate['revision'])
     ancestor(repo,main,latest)
     if latest!=main:
@@ -274,6 +280,39 @@ def guard(args, state):
     return {'batch': lease['batch'], 'authorized': True}
 
 
+def verify_login_archive(artifact, app_id, report, state, variables):
+    """Admit only a validated forward login migration for the installed runtime."""
+    runtime = deployed_kind(state, 'runtime')
+    if (not runtime or report.get('runtime_revision') != runtime['revision']
+            or report.get('app_id') != app_id or report.get('migration') != LOGIN_MIGRATION
+            or report.get('status') != 'pass'
+            or variables.get('pharos_app_deploy_preserve_operator_config') is not True
+            or variables.get('pharos_app_deploy_bundle_models') is not False):
+        raise ValueError('Login app promotion requires the current runtime, validated migration and preserved configuration.')
+    with tarfile.open(artifact, 'r:gz') as bundle:
+        def document(name):
+            members = [m for m in bundle.getmembers() if m.name in (name, './' + name)]
+            if len(members) != 1 or not members[0].isfile() or members[0].size > 8 * 1024 * 1024:
+                raise ValueError('Login app archive must contain one bounded ' + name)
+            return json.load(bundle.extractfile(members[0]))
+        manifest = document('pharos.app.json')
+        database = document('data/contracts/database.json')
+        migration = database['migrations'][-1]
+        if (manifest.get('app_id') != app_id or database['schema']['app_id'] != app_id
+                or migration.get('id') != LOGIN_MIGRATION or migration.get('app_id') != app_id
+                or not re.fullmatch(r'[a-f0-9]{64}', str(migration.get('checksum')))
+                or migration.get('checksum') != report.get('migration_checksum')):
+            raise ValueError('Login app archive and validated migration identity must agree.')
+        changes = migration.get('changes')
+        if not isinstance(changes, list) or len(changes) != 1 or set(changes[0]) != {'add_field'}:
+            raise ValueError('The session migration must add exactly one field.')
+        addition = changes[0]['add_field']
+        field = addition['field']
+        if (addition['entity'] != 'data_session_issue' or field.get('name') != 'pending_until_ms'
+                or field.get('kind') != 'integer' or field.get('nullable') is not True):
+            raise ValueError('The session migration must add the nullable login deadline.')
+
+
 def deploy(args, state):
     """Freeze the exact QA artifact and record either validation or an explicit owner waiver."""
     with locked(state):
@@ -286,10 +325,12 @@ def deploy(args, state):
         variables = read(Path(args.vars))
         report = read(Path(args.validation))
         key = 'pharos_app_deploy_archive_path' if args.kind == 'app' else 'pharos_deploy_package_src'
-        if args.kind == 'app' and (variables.get('app_id') != 'proof_spa' or not variables.get('pharos_app_deploy_use_prepared_archive')):
-            raise ValueError('Proof coordinator requires an explicitly prepared proof_spa archive.')
         if not isinstance(variables, dict) or not variables.get(key) or not isinstance(report, dict):
             raise ValueError('Deployment variables and validation report must identify the exact artifact.')
+        app_id = variables.get('app_id')
+        if args.kind == 'app' and (app_id not in LOGIN_APPS | {'proof_spa'}
+                                  or variables.get('pharos_app_deploy_use_prepared_archive') is not True):
+            raise ValueError('The coordinator requires a prepared Proof or native login app archive.')
         artifact = Path(variables[key]).resolve()
         sha = digest(artifact)
         owner_reason = getattr(args, 'owner_no_validation_reason', None)
@@ -306,6 +347,9 @@ def deploy(args, state):
         shutil.copyfile(artifact, target)
         if digest(target) != sha:
             raise ValueError('Frozen artifact checksum mismatch.')
+        if args.kind == 'app' and app_id in LOGIN_APPS:
+            verify_login_archive(target, app_id, report, state, variables)
+            variables['pharos_app_deploy_session_deadline'] = True
         variables[key] = str(target)
         if args.kind == 'runtime':
             variables['pharos_deploy_preserve_existing_apps'] = True
