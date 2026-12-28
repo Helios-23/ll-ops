@@ -15,7 +15,7 @@ Use this as the quick command map. The **Complete Tag Index** and **Role Notes**
 | `pharos_services.yml` | `web0` | plan by default; opt-in capacity-gated ClamAV and dedicated PostgreSQL containers from local pinned images; persistent data, loopback ports and retained bootstrap custody; no app/backend cutover | `pharos_services` | `pharos_services` |
 | `pharos_access.yml` | `web0` shared QA host | plan by default; exact-target gate, separate real-SMTP QA realm, sandbox Stripe, persistent native access service, dedicated access HTTPS tenant and Certbot renewal; preserve existing sites | `pharos_access` | `pharos_access` |
 | `pharos_account_lifecycle.yml` | `web0`, dedicated QA realm | plan by default; disable one explicitly identified account, revoke its sessions and verify zero active sessions | none | none |
-| `keycloak_issuer_policy.yml` | `web0` shared QA host | plan by default; reconciles encrypted browser requests, TOTP enrollment and the QA enrollment password limit | `keycloak_issuer_policy` | `keycloak`, `pharos_access` |
+| `keycloak_issuer_policy.yml` | `web0` shared QA host | plan by default; reconciles encrypted browser requests, TOTP enrollment and the QA enrollment password limit. A separate mode aligns the shared QA realm idle limit with the installed Proof configuration | `keycloak_issuer_policy` | `keycloak`, `pharos_access` |
 | `keycloak.yml` | `web0` shared QA host | plan by default; opt-in Docker Engine and dedicated HTTPS Keycloak/PostgreSQL service installation using locally staged images and Vault credentials; dedicated auth Nginx TLS site and webroot certificate issuance | `keycloak` | `keycloak` |
 | `setup_pharos.yml` | `web0` | baseline the public web host, nginx, TLS, and the Pharos edge vhost | `web_server` | `harden`, `nginx`, `certbot_tls`, `pharos`, `pharos_nginx` |
 | `deploy.yml` | `web0` | deploy either the Pharos runtime package or a single Pharos app bundle; Proof deployment provisions its external review control/evidence boundary, host configuration and retained operator credential and local-runner execution boundary | `pharos_runtime`, `pharos_app`, `pharos_proof_worker` | `pharos_runtime`, `pharos_app`, `pharos_proof_worker` |
@@ -178,7 +178,7 @@ Proof registration resolves accounts by registered email and assigns the `proof_
 
 Proof deployment preserves existing protected runtime environment values and supplies the configured Access reviewer-policy credential from the matching host-owned Access authority. It validates the issuer and policy origin before writing and never generates a replacement credential or changes reviewer permissions.
 
-Proof sessions remain active through actual interaction and use the owning app configuration `idle_timeout` as a whole number of minutes from 1 through 60; the fallback is fifteen minutes. Coordinated Proof app deployments can set this policy while preserving other operator configuration. Background polling does not renew sessions; separate recent-authentication checks protect signing credential enrollment, recovery and revocation.
+Proof sessions use the owning app configuration `idle_timeout` as a whole number of minutes from 1 through 60; the fallback is fifteen minutes. Coordinated Proof app deployments can set this policy while preserving other operator configuration. Background polling does not renew sessions; separate recent-authentication checks protect signing credential enrollment, recovery and revocation.
 
 ### Shared Proof QA deployment coordinator
 

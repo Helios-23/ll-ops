@@ -4,6 +4,8 @@
   gather_facts: false
   vars:
     keycloak_issuer_policy_apply: false
+    keycloak_qa_idle_from_proof: false
+    keycloak_qa_idle_approved_minutes: null
     pharos_issuer_origin: https://auth.llight.io
     pharos_issuer_rsa_key_name: pharos-request-rsa-oaep-256
   tags: keycloak_issuer_policy
@@ -21,6 +23,14 @@
         follow_redirects: none
       register: pharos_access_admin
       no_log: true
+
+    - name: Reconcile only the shared QA inactivity limit from the installed Proof app
+      ansible.builtin.include_tasks: roles/keycloak/tasks/qa_idle_from_proof.yml
+      when: keycloak_qa_idle_from_proof | bool
+
+    - name: Finish the isolated QA session policy operation
+      ansible.builtin.meta: end_play
+      when: keycloak_qa_idle_from_proof | bool
 
     - name: Count enrolled OTP credentials without reading credential values
       ansible.builtin.command:
