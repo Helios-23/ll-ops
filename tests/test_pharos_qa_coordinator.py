@@ -320,6 +320,11 @@ class RuntimeMigrationTests(unittest.TestCase):
         self.assertEqual(command[command.index('--backend') + 1], backend)
         credential_file = '--property=EnvironmentFile=/etc/pharos/db-qa-postgresql.env'
         self.assertEqual(credential_file in command, backend == 'postgresql')
+        if backend == 'sqlite':
+            database = Path(gate.setting(root / 'app.conf', 'db_path'))
+            writable = [part for part in command if part.startswith('--property=ReadWritePaths=')]
+            self.assertEqual(writable, [f'--property=ReadWritePaths={command[command.index("--build-dir") + 1]}', f'--property=ReadWritePaths={database.parent}'])
+            self.assertIn('--property=ProtectSystem=strict', command)
         report = {'status': 'verified', 'app_id': app, 'backend': backend}
         failed = app == self.unavailable or (app == self.pending and root != self.apps / app)
         return subprocess.CompletedProcess(command, int(failed), json.dumps(report).encode())
@@ -336,7 +341,10 @@ class RuntimeMigrationTests(unittest.TestCase):
         self.assertEqual(self.calls, ['architect', 'architect', 'ucal', 'ucal'])
 
     def test_sqlite_contract_uses_its_own_backend_without_postgresql_credentials(self):
-        (self.apps / 'architect/app.conf').write_text('db_backend=sqlite\n')
+        database = self.root / 'sqlite-state/observe.sqlite3'
+        database.parent.mkdir()
+        database.write_bytes(b'private synthetic database')
+        (self.apps / 'architect/app.conf').write_text(f'db_backend=sqlite\ndb_path={database}\n')
         self.assertEqual(self.check(), ['architect', 'ucal'])
         self.assertEqual(self.calls, ['architect', 'architect', 'ucal', 'ucal'])
 

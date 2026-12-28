@@ -50,6 +50,13 @@ def verify(binary, root, app, installed, scratch, owner, group, backend):
         '--conf', str(CONFIG), '--app-dir', str(root), '--build-dir', str(scratch),
         '--backend', backend,
     ]
+    if backend == 'sqlite':
+        database = Path(setting(installed / 'app.conf', 'db_path') or setting(CONFIG, 'db_path') or '')
+        if not database.is_absolute() or not database.is_file() or database.is_symlink() or database.parent == Path('/'):
+            raise ValueError(f'{app}: missing absolute regular SQLite database input')
+        # The native SQLite engine creates coordination files beside its database,
+        # including during verify. Preserve strict protection everywhere else.
+        command.insert(command.index(str(binary)), f'--property=ReadWritePaths={database.parent}')
     if backend == 'postgresql':
         command.insert(command.index(str(binary)), '--property=EnvironmentFile=/etc/pharos/db-qa-postgresql.env')
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=75)
