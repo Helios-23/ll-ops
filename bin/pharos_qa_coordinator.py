@@ -476,6 +476,15 @@ def deployed_kind(state,kind):
     return dict(candidate,kind=kind)
 
 
+def collector_input(name):
+    """Classify assessment code and the exact standalone source reviewed by its process collector."""
+    return (name.startswith(('scripts/security_assurance/','tests/check/','tests/smoke/')) and name.endswith('.py')
+        or name.startswith('tests/check/') and name.endswith('.mjs')
+        or name.startswith('data/proof/') and name.endswith(('.json','.yml','.yaml'))
+        or name.startswith('tests/check/inputs/') and name.endswith('.json')
+        or name == 'scripts/setup_observe.py')
+
+
 def deploy_collectors(args,state):
     """Release exact committed collector inputs to an idle enrolled runner through the shared deployment lane."""
     with locked(state):
@@ -518,12 +527,6 @@ def deploy_collectors(args,state):
                 # including a source path already retired by that deployment.
                 if git(source,'ls-tree',app['revision'],'--',name)==git(source,'ls-tree',candidate['revision'],'--',name):
                     deployed_app_inputs.append(name)
-        def collector_input(name):
-            """Restrict runner delivery to Python assessments, their browser helpers and declarative Proof inputs."""
-            return (name.startswith(('scripts/security_assurance/','tests/check/','tests/smoke/')) and name.endswith('.py')
-                or name.startswith('tests/check/') and name.endswith('.mjs')
-                or name.startswith('data/proof/') and name.endswith(('.json','.yml','.yaml'))
-                or name.startswith('tests/check/inputs/') and name.endswith('.json'))
         prior_deferred=set(previous.get('deferred_templates',[]))-set(retained_app_source_inputs)
         deferred=sorted(prior_deferred|set(getattr(args,'defer_template',[]) or []))
         for name in deferred:

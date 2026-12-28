@@ -90,6 +90,15 @@ class CoordinatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'shared QA coordinator'):
             c.guard(SimpleNamespace(kind='app', artifact='/missing'), self.state)
 
+    def test_collector_source_review_scope_does_not_admit_runtime_or_other_helpers(self):
+        for path in ('scripts/setup_observe.py', 'scripts/security_assurance/review_source_facts.py',
+                     'tests/check/test_setup_observe.py', 'tests/check/proof_project_retention.mjs'):
+            self.assertTrue(c.collector_input(path), path)
+        for path in ('scripts/setup_other.py', 'scripts/setup_observe.py/extra',
+                     'scripts/setup_observe.sh', 'src/runtime.rs',
+                     'apps/proof_spa/static/project-workflow.js', 'apps/ucal/application.py'):
+            self.assertFalse(c.collector_input(path), path)
+
     def test_collector_validation_preserves_real_status_and_exact_revision(self):
         revision='a'*40
         report=self.root/'collector-validation.json'
