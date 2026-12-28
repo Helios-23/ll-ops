@@ -292,7 +292,10 @@ class RuntimeMigrationTests(unittest.TestCase):
         self.assertNotIn('apply', command)
         app = command[command.index('app') + 1]
         root = Path(command[command.index('--app-dir') + 1])
-        self.assertEqual((root / 'app.conf').resolve(), self.apps / app / 'app.conf')
+        self.assertFalse((root / 'app.conf').is_symlink())
+        self.assertEqual((root / 'app.conf').read_bytes(), (self.apps / app / 'app.conf').read_bytes())
+        if root != self.apps / app:
+            self.assertEqual((root / 'app.conf').stat().st_mode & 0o777, 0o600)
         self.calls.append(app)
         if root != self.apps / app:
             target = Path(command[command.index('--build-dir') + 1]) / 'apps' / app

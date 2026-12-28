@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -93,7 +94,12 @@ def check_apps(binary, sources, work, owner, group):
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(inputs[name])
-        (root / 'app.conf').symlink_to(config)
+        # The native config reader rejects symlinks. Keep an exact private copy in
+        # disposable source staging, read-only to the verification service.
+        staged_config = root / 'app.conf'
+        shutil.copyfile(config, staged_config)
+        os.chown(staged_config, *service_ids(owner, group))
+        staged_config.chmod(0o600)
         scratch = work / 'build' / app
         scratch.mkdir(parents=True)
         os.chown(scratch, *service_ids(owner, group))
