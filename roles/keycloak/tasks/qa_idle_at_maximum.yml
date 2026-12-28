@@ -1,0 +1,77 @@
+- name: Read current QA realm limits
+  ansible.builtin.uri:
+    url: "{{ pharos_issuer_origin }}/admin/realms/pharos-access-qa"
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    follow_redirects: none
+    return_content: true
+  register: qa_realm
+  check_mode: false
+  no_log: true
+
+- name: Check the realm and inherited client limits
+  ansible.builtin.assert:
+    that:
+      - qa_realm.json.realm == 'pharos-access-qa'
+      - qa_realm.json.ssoSessionIdleTimeout | int > 0
+      - qa_realm.json.ssoSessionMaxLifespan | int == 3600
+      - qa_realm.json.clientSessionIdleTimeout | default(0) | int == 0
+      - qa_realm.json.clientSessionMaxLifespan | default(0) | int == 0
+    fail_msg: Review the current QA issuer and client policy before changing the shared realm.
+
+- name: Report the shared QA policy change in minutes
+  ansible.builtin.debug:
+    msg: |
+      Realm pharos-access-qa
+      Current idle minutes {{ qa_realm.json.ssoSessionIdleTimeout | int / 60 }}
+      Proposed idle minutes {{ qa_realm.json.ssoSessionMaxLifespan | int / 60 }}
+      Maximum session minutes {{ qa_realm.json.ssoSessionMaxLifespan | int / 60 }}
+      Applies to all clients inheriting the QA realm policy.
+
+- name: Require the approved value to match the realm maximum before writing
+  ansible.builtin.assert:
+    that:
+      - keycloak_qa_idle_approved_minutes | string is match('^[0-9]+$')
+      - keycloak_qa_idle_approved_minutes | int * 60 == qa_realm.json.ssoSessionMaxLifespan | int
+    fail_msg: The approved minutes must match the current realm maximum.
+  when: keycloak_issuer_policy_apply | bool and not ansible_check_mode
+
+- name: Change only the QA realm inactivity limit
+  ansible.builtin.uri:
+    url: "{{ pharos_issuer_origin }}/admin/realms/pharos-access-qa"
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    body_format: json
+    body:
+      ssoSessionIdleTimeout: "{{ qa_realm.json.ssoSessionMaxLifespan | int }}"
+    follow_redirects: none
+    status_code: 204
+  when:
+    - keycloak_issuer_policy_apply | bool
+    - not ansible_check_mode
+    - qa_realm.json.ssoSessionIdleTimeout | int != qa_realm.json.ssoSessionMaxLifespan | int
+  changed_when: true
+  no_log: true
+
+- name: Verify persisted QA inactivity and maximum session limits
+  when: keycloak_issuer_policy_apply | bool and not ansible_check_mode
+  block:
+    - name: Read the resulting QA realm policy
+      ansible.builtin.uri:
+        url: "{{ pharos_issuer_origin }}/admin/realms/pharos-access-qa"
+        headers:
+          Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+        follow_redirects: none
+        return_content: true
+      register: qa_verified
+      no_log: true
+
+    - name: Confirm the idle window and independent limits
+      ansible.builtin.assert:
+        that:
+          - qa_verified.json.realm == 'pharos-access-qa'
+          - qa_verified.json.ssoSessionIdleTimeout | int == qa_realm.json.ssoSessionMaxLifespan | int
+          - qa_verified.json.ssoSessionMaxLifespan == qa_realm.json.ssoSessionMaxLifespan
+          - qa_verified.json.accessTokenLifespan == qa_realm.json.accessTokenLifespan
+          - qa_verified.json.accessCodeLifespan == qa_realm.json.accessCodeLifespan
