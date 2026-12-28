@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import yaml
 
 LOGIN_APPS = frozenset({'architect', 'commerce_spa', 'dynamic_app', 'menu_spa', 'todo_list', 'ucal'})
 LOGIN_MIGRATION = 'pharos_session_deadline_v2'
@@ -283,6 +284,14 @@ def freeze_migration_sources(candidate, frozen):
         sources.setdefault(app, {})[name] = blob.decode()
     if not sources:
         raise ValueError('Runtime deployment requires committed app migration sources.')
+    declared = {}
+    for inputs in sources.values():
+        manifest = yaml.safe_load(inputs.get('pharos.app.yml', ''))
+        app = manifest.get('app_id') if isinstance(manifest, dict) else None
+        if not isinstance(app, str) or not re.fullmatch(r'[a-zA-Z0-9_-]+', app) or app in declared:
+            raise ValueError('Migration sources require unique declared app identities.')
+        declared[app] = inputs
+    sources = declared
     target = frozen / 'migration-sources.b64'
     target.write_bytes(base64.b64encode(json.dumps(sources).encode()))
     target.chmod(0o600)

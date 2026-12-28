@@ -221,6 +221,22 @@ class CoordinatorTests(unittest.TestCase):
             self.assertEqual(tasks[gate]['delegate_to'], 'localhost')
             self.assertIn('PHAROS_QA_COORDINATOR_LEASE', tasks[gate]['environment'])
 
+    def test_migration_sources_use_declared_app_identity_and_reject_duplicates(self):
+        (self.repo / 'apps/observe/data/contracts').mkdir(parents=True)
+        (self.repo / 'apps/duplicate').mkdir(parents=True)
+        self.commit('apps/observe/pharos.app.yml', 'app_id: pharos_observe\n')
+        self.commit('apps/observe/data/contracts/database.yml', 'schema: {}\n')
+        frozen = self.root / 'frozen'
+        frozen.mkdir()
+        batch = self.batch()
+        result = c.freeze_migration_sources(batch, frozen)
+        sources = json.loads(base64.b64decode(Path(result['path']).read_bytes()))
+        self.assertEqual(set(sources), {'pharos_observe'})
+        self.assertEqual(sources['pharos_observe']['pharos.app.yml'], 'app_id: pharos_observe\n')
+        self.commit('apps/duplicate/pharos.app.yml', 'app_id: pharos_observe\n')
+        with self.assertRaisesRegex(ValueError, 'unique declared app identities'):
+            c.freeze_migration_sources(dict(batch, revision=c.git(self.repo, 'rev-parse', 'HEAD')), frozen)
+
     def test_runtime_lease_binds_committed_migration_inputs_even_with_waiver(self):
         path = self.repo / 'apps/ucal'
         path.mkdir(parents=True)
