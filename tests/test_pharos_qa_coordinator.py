@@ -99,6 +99,25 @@ class CoordinatorTests(unittest.TestCase):
                      'apps/proof_spa/static/project-workflow.js', 'apps/ucal/application.py'):
             self.assertFalse(c.collector_input(path), path)
 
+    def test_runtime_handoff_requires_exact_deployed_regular_files(self):
+        paths = ('data/framework/auth/idle-session.js', 'scripts/build_native.sh',
+                 'scripts/check.sh', 'vendor/oxiwhisper/src/attention.rs',
+                 'vendor/oxiwhisper/src/decoder/sdpa.rs')
+        for name in (*paths, 'scripts/other.sh'):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('deployed')
+        c.git(self.repo, 'add', '.')
+        c.git(self.repo, 'commit', '-m', 'deployed inputs')
+        deployed = c.git(self.repo, 'rev-parse', 'HEAD')
+        changed = self.commit(paths[0], 'new')
+        for name in paths:
+            self.assertFalse(c.collector_input(name))
+            self.assertTrue(c.retained_runtime_input(self.repo, deployed, deployed, name))
+        self.assertFalse(c.retained_runtime_input(self.repo, deployed, changed, paths[0]))
+        self.assertFalse(c.retained_runtime_input(self.repo, deployed, deployed, 'scripts/other.sh'))
+        self.assertFalse(c.retained_runtime_input(self.repo, 'HEAD~2', deployed, paths[1]))
+
     def test_collector_validation_preserves_real_status_and_exact_revision(self):
         revision='a'*40
         report=self.root/'collector-validation.json'
