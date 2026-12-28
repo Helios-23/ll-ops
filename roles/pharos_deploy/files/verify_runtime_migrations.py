@@ -46,11 +46,12 @@ def verify(binary, root, app, installed, scratch, owner, group, backend):
         f'--property=WorkingDirectory={installed}', '--property=ProtectSystem=strict',
         f'--property=ReadWritePaths={scratch}', '--property=RuntimeMaxSec=60',
         '--property=EnvironmentFile=-/etc/pharos/pharos.env',
-        '--property=EnvironmentFile=/etc/pharos/db-qa-postgresql.env',
         f'--setenv=PHAROS_CONFIG={CONFIG}', str(binary), 'migrate', 'verify', 'app', app,
         '--conf', str(CONFIG), '--app-dir', str(root), '--build-dir', str(scratch),
         '--backend', backend,
     ]
+    if backend == 'postgresql':
+        command.insert(command.index(str(binary)), '--property=EnvironmentFile=/etc/pharos/db-qa-postgresql.env')
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=75)
     if result.returncode:
         return False
@@ -85,8 +86,8 @@ def check_apps(binary, sources, work, owner, group):
             raise ValueError(f'{app}: missing installed or candidate migration declaration')
         config = installed / 'app.conf'
         backend = setting(config, 'db_backend') or setting(CONFIG, 'db_backend')
-        if backend != 'postgresql':
-            raise ValueError(f'{app}: expected the configured QA PostgreSQL database')
+        if backend not in ('postgresql', 'sqlite'):
+            raise ValueError(f'{app}: unsupported configured QA database backend')
         actual = ledger(installed / CONTRACT, app)
         root = work / 'source' / app
         root.mkdir(parents=True)

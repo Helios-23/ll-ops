@@ -316,7 +316,11 @@ class RuntimeMigrationTests(unittest.TestCase):
         if root != self.apps / app:
             target = Path(command[command.index('--build-dir') + 1]) / 'apps' / app
             self.contract(target, app, self.required[app])
-        report = {'status': 'verified', 'app_id': app, 'backend': 'postgresql'}
+        backend = gate.setting(root / 'app.conf', 'db_backend')
+        self.assertEqual(command[command.index('--backend') + 1], backend)
+        credential_file = '--property=EnvironmentFile=/etc/pharos/db-qa-postgresql.env'
+        self.assertEqual(credential_file in command, backend == 'postgresql')
+        report = {'status': 'verified', 'app_id': app, 'backend': backend}
         failed = app == self.unavailable or (app == self.pending and root != self.apps / app)
         return subprocess.CompletedProcess(command, int(failed), json.dumps(report).encode())
 
@@ -330,6 +334,16 @@ class RuntimeMigrationTests(unittest.TestCase):
         self.contract(self.apps / 'architect', 'architect', {**self.required['architect'], 'extra': 'three'})
         self.assertEqual(self.check(), ['architect', 'ucal'])
         self.assertEqual(self.calls, ['architect', 'architect', 'ucal', 'ucal'])
+
+    def test_sqlite_contract_uses_its_own_backend_without_postgresql_credentials(self):
+        (self.apps / 'architect/app.conf').write_text('db_backend=sqlite\n')
+        self.assertEqual(self.check(), ['architect', 'ucal'])
+        self.assertEqual(self.calls, ['architect', 'architect', 'ucal', 'ucal'])
+
+    def test_unknown_backend_blocks_promotion(self):
+        (self.apps / 'architect/app.conf').write_text('db_backend=unknown\n')
+        with self.assertRaisesRegex(ValueError, 'unsupported configured QA database backend'):
+            self.check()
 
     def test_installed_v1_contract_cannot_hide_candidate_v2(self):
         self.contract(self.apps / 'ucal', 'ucal', {'v1': 'one'})
