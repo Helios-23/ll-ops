@@ -571,6 +571,27 @@
     - pharos_app_deploy_existing_config.stat.exists
     - pharos_app_deploy_staged_config.stat.exists
 
+- name: Validate an explicitly requested Proof inactivity policy
+  ansible.builtin.assert:
+    that:
+      - app_id == 'proof_spa'
+      - pharos_app_deploy_idle_timeout_minutes | string is match('^[0-9]+$')
+      - pharos_app_deploy_idle_timeout_minutes | int >= 1
+      - pharos_app_deploy_idle_timeout_minutes | int <= 60
+      - pharos_app_deploy_staged_config.stat.exists
+    fail_msg: Proof idle_timeout must be a whole number of minutes from 1 through 60.
+  when: pharos_app_deploy_idle_timeout_minutes is not none
+
+- name: Set the requested inactivity policy in the preserved Proof app configuration
+  ansible.builtin.lineinfile:
+    path: "{{ pharos_app_deploy_remote_stage_dir }}/app.conf"
+    regexp: '^idle_timeout='
+    line: "idle_timeout={{ pharos_app_deploy_idle_timeout_minutes | int }}"
+    owner: "{{ pharos_app_deploy_owner }}"
+    group: "{{ pharos_app_deploy_group }}"
+    mode: "0640"
+  when: pharos_app_deploy_idle_timeout_minutes is not none
+
 - name: Parse staged {{ app_id }} packaged manifest
   ansible.builtin.set_fact:
     pharos_app_deploy_manifest: >-

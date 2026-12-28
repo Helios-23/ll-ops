@@ -178,7 +178,7 @@ Proof registration resolves accounts by registered email and assigns the `proof_
 
 Proof deployment preserves existing protected runtime environment values and supplies the configured Access reviewer-policy credential from the matching host-owned Access authority. It validates the issuer and policy origin before writing and never generates a replacement credential or changes reviewer permissions.
 
-Proof sessions remain active through actual interaction and end after fifteen minutes of inactivity. Background polling does not renew sessions; separate recent-authentication checks protect signing credential enrollment, recovery and revocation.
+Proof sessions remain active through actual interaction and use the owning app configuration `idle_timeout` as a whole number of minutes from 1 through 60; the fallback is fifteen minutes. Coordinated Proof app deployments can set this policy while preserving other operator configuration. Background polling does not renew sessions; separate recent-authentication checks protect signing credential enrollment, recovery and revocation.
 
 ### Shared Proof QA deployment coordinator
 
