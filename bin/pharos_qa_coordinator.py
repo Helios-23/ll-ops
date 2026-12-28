@@ -476,6 +476,21 @@ def deployed_kind(state,kind):
     return dict(candidate,kind=kind)
 
 
+def retained_runtime_input(source, runtime_revision, revision, name):
+    """Recognize deployed source dependencies without releasing them as collectors."""
+    if not (name.startswith('src/') and name.endswith('.rs')) and name not in {
+        'data/framework/auth/idle-session.js',
+        'scripts/build_native.sh',
+        'scripts/check.sh',
+        'vendor/oxiwhisper/src/attention.rs',
+        'vendor/oxiwhisper/src/decoder/sdpa.rs',
+    }:
+        return False
+    deployed = git(source, 'ls-tree', runtime_revision, '--', name)
+    return (deployed.startswith(('100644 blob ', '100755 blob '))
+            and deployed == git(source, 'ls-tree', revision, '--', name))
+
+
 def deploy_collectors(args,state):
     """Release exact committed collector inputs to an idle enrolled runner through the shared deployment lane."""
     with locked(state):
@@ -503,12 +518,13 @@ def deploy_collectors(args,state):
         if runtime.get('kind')=='runtime':
             ancestor(source,runtime['revision'],candidate['revision'])
             for name in changed:
-                runtime_source=name.startswith('src/') and name.endswith('.rs')
-                app_source=name.startswith('apps/') and not name.startswith('apps/proof_spa/')
-                if not runtime_source and not app_source:continue
+                if retained_runtime_input(source, runtime['revision'], candidate['revision'], name):
+                    deployed_runtime_inputs.append(name)
+                    continue
+                if not name.startswith('apps/') or name.startswith('apps/proof_spa/'):continue
                 deployed=git(source,'ls-tree',runtime['revision'],'--',name)
                 if deployed and deployed==git(source,'ls-tree',candidate['revision'],'--',name):
-                    (deployed_runtime_inputs if runtime_source else retained_app_source_inputs).append(name)
+                    retained_app_source_inputs.append(name)
         if app.get('kind')=='app':
             ancestor(source,app['revision'],candidate['revision'])
             for name in changed:
