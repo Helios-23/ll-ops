@@ -10,6 +10,7 @@ pharos_app_deploy_use_prepared_archive: false
 pharos_app_deploy_preserve_operator_config: false
 # Optional Proof app inactivity policy, in whole minutes.
 pharos_app_deploy_idle_timeout_minutes: null
+pharos_app_deploy_ucal_queue_actor_id: null
 pharos_app_deploy_bundle_models: true
 pharos_app_deploy_prepared_archive_sha256: ""
 pharos_app_deploy_archive_basename: >-

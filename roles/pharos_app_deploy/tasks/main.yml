@@ -592,6 +592,36 @@
     mode: "0640"
   when: pharos_app_deploy_idle_timeout_minutes is not none
 
+- name: Enable a dedicated UCAL queue worker only on QA
+  when: pharos_app_deploy_ucal_queue_actor_id is not none
+  block:
+    - name: Require a coordinated UCAL refresh with a positive signed actor ID
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == 'web0'
+          - app_id == 'ucal'
+          - pharos_app_deploy_session_deadline | default(false) | bool
+          - pharos_app_deploy_preserve_operator_config | bool
+          - pharos_app_deploy_existing_config.stat.exists
+          - pharos_app_deploy_staged_config.stat.exists
+          - pharos_app_deploy_ucal_queue_actor_id | string is match('^[1-9][0-9]{0,18}$')
+          - pharos_app_deploy_ucal_queue_actor_id | int <= 9223372036854775807
+          - >-
+            (pharos_app_deploy_existing_config_raw.content | b64decode).splitlines()
+            | select('match', '^\\s*queue_(enabled|actor_id)\\s*=') | list | length == 0
+        fail_msg: A dedicated queue requires an unused UCAL worker configuration on web0.
+
+    - name: Bind the staged worker to the designated account before enabling it
+      ansible.builtin.lineinfile:
+        path: "{{ pharos_app_deploy_remote_stage_dir }}/app.conf"
+        line: "{{ item }}"
+        owner: "{{ pharos_app_deploy_owner }}"
+        group: "{{ pharos_app_deploy_group }}"
+        mode: "0640"
+      loop:
+        - "queue_actor_id={{ pharos_app_deploy_ucal_queue_actor_id | int }}"
+        - "queue_enabled=1"
+
 - name: Parse staged {{ app_id }} packaged manifest
   ansible.builtin.set_fact:
     pharos_app_deploy_manifest: >-
