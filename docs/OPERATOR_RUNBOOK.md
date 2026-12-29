@@ -197,6 +197,7 @@ Verification:
 - `nginx -t` succeeds on the target
 - the `pharos.llight.io` vhost files exist under `/etc/nginx/sites-available/` and `/etc/nginx/sites-enabled/`
 - the vhost serves one TLS server block per entry in the pharos `domain_list`, each redirecting `/` to its configured `root_url`
+- cleartext requests under `/proof/__review/` return HTTP 403 without a redirect. Review API clients must use HTTPS directly. The browser redirect and certificate challenge routes keep their existing behavior.
 - a TLS certificate exists under `/etc/letsencrypt/live/<name>/` for every entry in the pharos `domain_list`
 - nginx access/error logs exist at the configured Pharos log paths
 - note that initial certificate issuance now uses standalone certbot with nginx temporarily stopped so certbot can bind port 80 directly

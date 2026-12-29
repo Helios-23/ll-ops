@@ -49,6 +49,11 @@ server {
         try_files $uri =404;
     }
 
+    # Review API callers must select HTTPS explicitly.
+    location ^~ /proof/__review/ {
+        return 403;
+    }
+
     location / {
         return 301 https://$host$request_uri;
     }
