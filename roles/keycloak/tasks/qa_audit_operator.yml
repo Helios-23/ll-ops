@@ -1,0 +1,31 @@
+- name: Authenticate the existing Keycloak operator for QA audit configuration
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/realms/master/protocol/openid-connect/token"
+    method: POST
+    follow_redirects: none
+    body_format: form-urlencoded
+    body:
+      client_id: admin-cli
+      grant_type: password
+      username: "{{ keycloak_admin_user }}"
+      password: "{{ keycloak_admin_password }}"
+  register: qa_audit_operator
+  no_log: true
+
+- name: Read the installed listener inventory
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/admin/serverinfo"
+    headers:
+      Authorization: "Bearer {{ qa_audit_operator.json.access_token }}"
+    follow_redirects: none
+  register: qa_audit_server
+  failed_when: false
+  no_log: true
+
+- name: Require the issuer audit listener in the running provider inventory
+  ansible.builtin.assert:
+    that:
+      - qa_audit_server.status == 200
+      - qa_audit_server.json.providers is defined
+      - "'pharos-qa-grant-audit-events' in qa_audit_server.json.providers.eventsListener.providers"
+    fail_msg: "Keycloak listener inventory unavailable or incomplete (HTTP {{ qa_audit_server.status }})."

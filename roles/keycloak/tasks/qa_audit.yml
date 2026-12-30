@@ -36,19 +36,8 @@
   register: qa_audit_discovery
   failed_when: qa_audit_discovery.json.issuer != keycloak_hostname ~ '/realms/pharos-access-qa'
 
-- name: Authenticate the existing Keycloak operator for QA audit configuration
-  ansible.builtin.uri:
-    url: "{{ keycloak_hostname }}/realms/master/protocol/openid-connect/token"
-    method: POST
-    follow_redirects: none
-    body_format: form-urlencoded
-    body:
-      client_id: admin-cli
-      grant_type: password
-      username: "{{ keycloak_admin_user }}"
-      password: "{{ keycloak_admin_password }}"
-  register: qa_audit_operator
-  no_log: true
+- name: Verify authenticated listener discovery before any change
+  ansible.builtin.include_tasks: qa_audit_operator.yml
 
 - name: Inspect the QA realm event configuration
   ansible.builtin.uri:

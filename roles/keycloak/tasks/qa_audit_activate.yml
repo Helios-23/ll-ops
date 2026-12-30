@@ -39,12 +39,5 @@
   register: qa_audit_ready
   failed_when: qa_audit_ready.json.issuer != keycloak_hostname ~ '/realms/pharos-access-qa'
 
-- name: Confirm the listener is registered in the running issuer
-  ansible.builtin.uri:
-    url: "{{ keycloak_hostname }}/admin/serverinfo"
-    headers:
-      Authorization: "Bearer {{ qa_audit_operator.json.access_token }}"
-    follow_redirects: none
-  register: qa_audit_server
-  failed_when: "'pharos-qa-grant-audit-events' not in qa_audit_server.json.providers.eventsListener.providers"
-  no_log: true
+- name: Obtain fresh operator authorization after the issuer restart
+  ansible.builtin.include_tasks: qa_audit_operator.yml
