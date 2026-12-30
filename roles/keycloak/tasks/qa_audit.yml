@@ -5,6 +5,7 @@
       - groups['qa_web'] == ['web0']
       - keycloak_hostname == 'https://auth.llight.io'
       - keycloak_qa_provider_digest is match('^[a-f0-9]{64}$')
+      - keycloak_qa_audit_candidate | default(keycloak_qa_provider_digest) == keycloak_qa_provider_digest
 
 - name: Confirm the installed audit provider matches the approved archive
   ansible.builtin.stat:
@@ -19,7 +20,14 @@
       - qa_audit_provider.stat.isreg | default(false)
       - qa_audit_provider.stat.uid == 0
       - qa_audit_provider.stat.mode == '0444'
-      - qa_audit_provider.stat.checksum == keycloak_qa_provider_digest
+      - qa_audit_provider.stat.checksum == keycloak_qa_audit_baseline | default(keycloak_qa_provider_digest)
+
+- name: Verify the running provider before planning a replacement
+  ansible.builtin.command:
+    argv: [docker, exec, keycloak-keycloak-1, sha256sum, /opt/keycloak/providers/pharos-qa-password-reauth.jar]
+  register: qa_audit_running
+  changed_when: false
+  failed_when: qa_audit_running.stdout.split() | first != qa_audit_provider.stat.checksum
 
 - name: Check the dedicated QA issuer discovery document
   ansible.builtin.uri:
@@ -84,13 +92,16 @@
 - name: Bind this plan to the observed issuer and desired configuration
   ansible.builtin.set_fact:
     qa_audit_plan_sha256: >-
-      {{ [keycloak_qa_provider_digest, qa_audit_current.json, qa_audit_desired] | to_json(sort_keys=true) | hash('sha256') }}
+      {{ [qa_audit_provider.stat.checksum, keycloak_qa_provider_digest, qa_audit_current.json, qa_audit_desired] | to_json(sort_keys=true) | hash('sha256') }}
   no_log: true
 
 - name: Report the redacted V10.4.2 audit plan
   ansible.builtin.debug:
     msg:
       realm: pharos-access-qa
+      running_provider: "{{ qa_audit_provider.stat.checksum }}"
+      approved_provider: "{{ keycloak_qa_provider_digest }}"
+      restart_keycloak_only: "{{ keycloak_qa_audit_candidate is defined }}"
       events_enabled: "{{ qa_audit_current.json.eventsEnabled }}"
       retention_seconds: "{{ qa_audit_current.json.eventsExpiration | default(0) }}"
       listener_registered: "{{ 'pharos-qa-grant-audit-events' in qa_audit_current.json.eventsListeners }}"
@@ -122,6 +133,12 @@
       ansible.builtin.assert:
         that:
           - (qa_audit_lease.stdout | from_json).plan_sha256 == qa_audit_plan_sha256
+          - (qa_audit_lease.stdout | from_json).provider_sha256 | default('') == keycloak_qa_audit_candidate | default('')
+          - keycloak_qa_audit_candidate is not defined or qa_audit_current.json == qa_audit_desired
+
+    - name: Promote the verified audit listener separately from realm settings
+      ansible.builtin.include_tasks: qa_audit_provider.yml
+      when: keycloak_qa_audit_candidate is defined
 
     - name: Enable the missing QA audit settings
       ansible.builtin.uri:

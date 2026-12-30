@@ -1,0 +1,50 @@
+- name: Install the retained archive at the read-only mount
+  ansible.builtin.copy:
+    remote_src: true
+    src: "{{ qa_audit_provider.stat.path }}.{{ qa_audit_activation_sha256 }}"
+    dest: "{{ qa_audit_provider.stat.path }}"
+    owner: root
+    group: root
+    mode: "0444"
+
+- name: Recreate only Keycloak and wait for its readiness probe
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - --project-directory
+      - "{{ keycloak_directory }}"
+      - up
+      - --detach
+      - --wait
+      - --wait-timeout
+      - "240"
+      - --no-deps
+      - --force-recreate
+      - --pull
+      - never
+      - keycloak
+
+- name: Confirm the exact mounted archive after readiness
+  ansible.builtin.command:
+    argv: [docker, exec, keycloak-keycloak-1, sha256sum, /opt/keycloak/providers/pharos-qa-password-reauth.jar]
+  register: qa_audit_mounted
+  changed_when: false
+  failed_when: qa_audit_mounted.stdout.split() | first != qa_audit_activation_sha256
+
+- name: Confirm QA issuer discovery after the service restart
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/realms/pharos-access-qa/.well-known/openid-configuration"
+    follow_redirects: none
+  register: qa_audit_ready
+  failed_when: qa_audit_ready.json.issuer != keycloak_hostname ~ '/realms/pharos-access-qa'
+
+- name: Confirm the listener is registered in the running issuer
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/admin/serverinfo"
+    headers:
+      Authorization: "Bearer {{ qa_audit_operator.json.access_token }}"
+    follow_redirects: none
+  register: qa_audit_server
+  failed_when: "'pharos-qa-grant-audit-events' not in qa_audit_server.json.providers.eventsListener.providers"
+  no_log: true

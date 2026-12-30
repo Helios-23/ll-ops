@@ -17,30 +17,35 @@ DEVELOPMENT_SCOPE = '"pharos".equals(realm.getName())'
 
 PROTOCOL_DESCRIPTOR = 'META-INF/services/org.keycloak.protocol.LoginProtocolFactory'
 PROTOCOL_CLASS = 'io/llight/keycloak/qa/QaPasswordReauthenticationFactory'
+AUDIT_CLASS = 'io/llight/keycloak/qa/QaIssuerRejectionEventFactory'
+AUDIT_DESCRIPTOR = 'META-INF/services/org.keycloak.events.EventListenerProviderFactory'
 
 
-def retain_provider_entries(archive, baseline, resources):
-    """Keep the verified installed provider entries outside the owned protocol factory."""
-    expected = (resources / PROTOCOL_DESCRIPTOR).read_bytes()
+def retain_provider_entries(archive, baseline, resources, *, audit_listener=False):
+    """Replace only the selected factory and preserve the remaining installed entries."""
+    owned = AUDIT_CLASS if audit_listener else PROTOCOL_CLASS
+    descriptor = AUDIT_DESCRIPTOR if audit_listener else PROTOCOL_DESCRIPTOR
+    expected = (resources / descriptor).read_bytes()
     with ZipFile(baseline) as existing:
-        if existing.read(PROTOCOL_DESCRIPTOR) != expected:
-            raise ValueError('The installed login protocol registration differs from the reviewed source.')
+        if existing.read(descriptor) != expected:
+            raise ValueError('The installed factory registration differs from the reviewed source.')
         names = existing.namelist()
-        if len(set(names)) != len(names) or PROTOCOL_CLASS + '.class' not in names:
+        if len(set(names)) != len(names) or owned + '.class' not in names:
             raise ValueError('The installed provider archive has an invalid factory inventory.')
         for name in sorted(names):
-            if not (name == PROTOCOL_CLASS + '.class'
-                    or (name.startswith(PROTOCOL_CLASS + '$') and name.endswith('.class'))):
+            if not (name == owned + '.class' or (name.startswith(owned + '$') and name.endswith('.class'))):
                 archive.writestr(ZipInfo(name), existing.read(name))
 
 
-def build(lib, javac, output, *, development=False, baseline=None, baseline_digest=None):
+def build(lib, javac, output, *, development=False, baseline=None, baseline_digest=None, audit_listener=False):
     """Compile against Keycloak's packaged libraries and write a deterministic provider JAR."""
     main = lib / 'lib/main'
     if sha256((main / SERVICES).read_bytes()).hexdigest() != SERVICES_SHA256:
         raise ValueError('The local Keycloak service library differs from the reviewed version.')
     if (baseline is None) != (baseline_digest is None):
         raise ValueError('Provide both the installed provider archive and its verified deployment digest.')
+    if audit_listener and (baseline is None or development):
+        raise ValueError('An audit listener rebuild requires the retained QA provider.')
     if baseline is not None and sha256(baseline.read_bytes()).hexdigest() != baseline_digest:
         raise ValueError('The installed provider archive does not match its verified deployment digest.')
     sources = sorted((PROVIDER / 'src').rglob('*.java'))
@@ -48,7 +53,7 @@ def build(lib, javac, output, *, development=False, baseline=None, baseline_dige
         raise ValueError('The QA provider has no source files.')
     protocol_source = PROVIDER / 'src/io/llight/keycloak/qa/QaPasswordReauthenticationFactory.java'
     if baseline is not None:
-        sources = [protocol_source]
+        sources = [PROVIDER / 'src' / (AUDIT_CLASS + '.java') if audit_listener else protocol_source]
     with TemporaryDirectory(prefix='keycloak-qa-provider-', dir=output.parent) as temporary:
         classes = Path(temporary)
         if development:
@@ -69,7 +74,7 @@ def build(lib, javac, output, *, development=False, baseline=None, baseline_dige
                 for path in sorted(path for path in resources.rglob('*') if path.is_file()):
                     archive.writestr(ZipInfo(path.relative_to(resources).as_posix()), path.read_bytes())
             else:
-                retain_provider_entries(archive, baseline, resources)
+                retain_provider_entries(archive, baseline, resources, audit_listener=audit_listener)
             for path in sorted(classes.rglob('*.class')):
                 archive.writestr(ZipInfo(path.relative_to(classes).as_posix()), path.read_bytes())
         digest = sha256(archive_path.read_bytes()).hexdigest()
@@ -84,7 +89,8 @@ if __name__ == '__main__':
     parser.add_argument('--development', action='store_true', help='Require fresh passwords in the development pharos realm')
     parser.add_argument('--baseline-provider', type=Path, help='Retained archive matching the running issuer')
     parser.add_argument('--baseline-digest', help='Verified SHA-256 from the running issuer')
+    parser.add_argument('--audit-listener', action='store_true', help='Replace only the installed QA issuer event listener')
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     print(build(args.lib.resolve(), args.javac, args.output.resolve(), development=args.development,
-                baseline=args.baseline_provider, baseline_digest=args.baseline_digest))
+                baseline=args.baseline_provider, baseline_digest=args.baseline_digest, audit_listener=args.audit_listener))

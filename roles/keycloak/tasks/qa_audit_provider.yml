@@ -1,0 +1,40 @@
+- name: Retain the running provider for rollback
+  ansible.builtin.copy:
+    remote_src: true
+    src: "{{ qa_audit_provider.stat.path }}"
+    dest: "{{ qa_audit_provider.stat.path }}.{{ qa_audit_provider.stat.checksum }}"
+    owner: root
+    group: root
+    mode: "0444"
+
+- name: Stage the validated listener archive beside the retained provider
+  ansible.builtin.copy:
+    src: "{{ keycloak_qa_audit_jar }}"
+    dest: "{{ qa_audit_provider.stat.path }}.{{ keycloak_qa_audit_candidate }}"
+    owner: root
+    group: root
+    mode: "0444"
+
+- name: Check staged provider and rollback archive before replacing the mount
+  ansible.builtin.stat:
+    path: "{{ qa_audit_provider.stat.path }}.{{ item }}"
+    follow: false
+    checksum_algorithm: sha256
+  loop: ["{{ qa_audit_provider.stat.checksum }}", "{{ keycloak_qa_audit_candidate }}"]
+  register: qa_audit_staged
+  failed_when: qa_audit_staged.stat.checksum != item or qa_audit_staged.stat.mode != '0444'
+
+- name: Activate and verify only the Keycloak service
+  block:
+    - name: Activate the reviewed issuer archive
+      ansible.builtin.include_tasks: qa_audit_activate.yml
+      vars:
+        qa_audit_activation_sha256: "{{ keycloak_qa_audit_candidate }}"
+  rescue:
+    - name: Restore the retained issuer archive
+      ansible.builtin.include_tasks: qa_audit_activate.yml
+      vars:
+        qa_audit_activation_sha256: "{{ qa_audit_provider.stat.checksum }}"
+    - name: Stop the release after restoring the previous provider
+      ansible.builtin.fail:
+        msg: Keycloak did not pass the issuer checks. The previous provider was restored.

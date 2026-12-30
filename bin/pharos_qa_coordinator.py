@@ -313,12 +313,32 @@ def guard(args, state):
         if config['keycloak_qa_audit_revision'] != git(Path(__file__).resolve().parents[1], 'rev-parse', 'HEAD'):
             raise ValueError('Keycloak audit source changed after the coordinator plan.')
         result['plan_sha256'] = config['keycloak_qa_audit_plan']
+        if 'keycloak_qa_audit_jar' in config:
+            jar = Path(config['keycloak_qa_audit_jar'])
+            if digest(jar) != config['keycloak_qa_audit_candidate']:
+                raise ValueError('The frozen Keycloak provider changed after validation.')
+            result['provider_sha256'] = digest(jar)
     if args.kind == 'runtime':
         sources = lease.get('migration_sources')
         if not sources or digest(sources['path']) != sources['sha256']:
             raise ValueError('Runtime deployment requires the intact migration sources from its batch.')
         result.update(migration_sources=sources, package_sha256=lease['sha256'])
     return result
+
+
+def keycloak_release(ops, revision, args):
+    """Check the local listener build against the committed inventory and smoke receipt."""
+    if not args.validation:
+        raise ValueError('Keycloak provider promotion requires local validation.')
+    report = read(Path(args.validation))
+    previous = report['baseline_sha256']
+    candidate = digest(args.provider)
+    approved = yaml.safe_load((ops / 'group_vars/qa_web/main.yml').read_text())['keycloak_qa_provider_digest']
+    if (not re.fullmatch('[a-f0-9]{64}', previous) or previous == candidate or candidate != approved
+            or report.get('source_revision') != revision or report.get('provider_sha256') != candidate
+            or report.get('status') != 'pass' or report.get('scope') != 'issuer-audit-listener'):
+        raise ValueError('The validated provider must match the committed QA inventory and source revision.')
+    return dict(keycloak_qa_audit_baseline=previous, keycloak_qa_audit_candidate=candidate)
 
 
 def deploy_keycloak(args, state):
@@ -332,12 +352,23 @@ def deploy_keycloak(args, state):
             raise ValueError('Keycloak audit requires the clean, pushed ops main revision.')
         command = ['ansible-playbook', 'keycloak.yml', '-l', 'web0', '-t', 'keycloak', '--extra-vars']
         variables = {'keycloak_qa_audit_only': True}
+        if getattr(args, 'provider', None):
+            variables.update(keycloak_release(ops, revision, args))
+        elif getattr(args, 'validation', None):
+            raise ValueError('A provider validation requires the matching archive.')
         if not args.apply:
             subprocess.run(command + [json.dumps(variables)], cwd=ops, check=True)
             return {'status': 'planned', 'revision': revision}
         if not re.fullmatch(r'[a-f0-9]{64}', args.apply):
             raise ValueError('Expected the SHA-256 of the reviewed Keycloak audit plan.')
         batch = secrets.token_hex(12)
+        if 'keycloak_qa_audit_candidate' in variables:
+            jar = (state / (batch + '-keycloak.jar')).resolve()
+            shutil.copyfile(args.provider, jar)
+            jar.chmod(0o400)
+            if digest(jar) != variables['keycloak_qa_audit_candidate']:
+                raise ValueError('The copied Keycloak provider differs from the validated artifact.')
+            variables['keycloak_qa_audit_jar'] = str(jar)
         artifact = (state / (batch + '-keycloak.json')).resolve()
         variables.update(keycloak_qa_audit_apply=True, keycloak_qa_audit_plan=args.apply,
                          keycloak_qa_audit_revision=revision, keycloak_qa_audit_artifact=str(artifact))
@@ -350,6 +381,9 @@ def deploy_keycloak(args, state):
         try:
             subprocess.run(command + ['@' + str(artifact)], cwd=ops, env=environment, check=True)
             result = dict(batch=batch, revision=revision, plan_sha256=args.apply, status='verified')
+            if 'keycloak_qa_audit_candidate' in variables:
+                result.update(provider_sha256=variables['keycloak_qa_audit_candidate'],
+                              previous_sha256=variables['keycloak_qa_audit_baseline'])
             write(state / 'deployed-keycloak.json', result)
             return result
         finally:
@@ -710,6 +744,8 @@ def main():
     sub = commands.add_parser('guard'); sub.add_argument('--kind', choices=['app', 'runtime', 'keycloak'], required=True); sub.add_argument('--artifact', required=True)
     sub = commands.add_parser('deploy-keycloak', help='Configure only the existing web0 QA issuer audit.')
     sub.add_argument('--apply', metavar='PLAN_SHA256', help='Apply a reviewed audit plan. Default is plan only.')
+    sub.add_argument('--provider', type=Path, help='Locally validated QA issuer listener archive.')
+    sub.add_argument('--validation', type=Path, help='Source-bound local provider smoke receipt.')
     sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
     sub.add_argument('--owner-no-validation-reason', help='Use only for an explicit owner instruction to deploy this web0 QA batch without tests or validation; the report must say not-run.')
     sub=commands.add_parser('deploy-collectors')

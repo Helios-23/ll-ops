@@ -82,6 +82,26 @@ class KeycloakRoleTests(unittest.TestCase):
             with ZipFile(candidate) as archive:
                 self.assertEqual({name: archive.read(name) for name in archive.namelist()}, preserved)
 
+    def test_audit_listener_retains_installed_protocol_and_grant_components(self):
+        builder = runpy.run_path(str(ROOT / 'bin/build_keycloak_qa_provider.py'))
+        resources = ROLE / 'provider/resources'
+        descriptor = builder['AUDIT_DESCRIPTOR']
+        retained = {descriptor: (resources / descriptor).read_bytes(),
+                    builder['PROTOCOL_CLASS'] + '.class': b'installed protocol',
+                    'QaAuthorizationCodeAuditFactory.class': b'installed grant'}
+        with tempfile.TemporaryDirectory() as temporary:
+            baseline = Path(temporary) / 'baseline.jar'
+            candidate = Path(temporary) / 'candidate.jar'
+            with ZipFile(baseline, 'w') as archive:
+                for name, data in retained.items():
+                    archive.writestr(name, data)
+                archive.writestr(builder['AUDIT_CLASS'] + '.class', b'old listener')
+                archive.writestr(builder['AUDIT_CLASS'] + '$1.class', b'old nested listener')
+            with ZipFile(candidate, 'w') as archive:
+                builder['retain_provider_entries'](archive, baseline, resources, audit_listener=True)
+            with ZipFile(candidate) as archive:
+                self.assertEqual({name: archive.read(name) for name in archive.namelist()}, retained)
+
     def test_development_build_keeps_every_provider_component(self):
         builder = runpy.run_path(str(ROOT / 'bin/build_keycloak_qa_provider.py'))
         build = builder['build']
@@ -209,7 +229,16 @@ class KeycloakRoleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='keycloak-check-', dir=work) as temporary:
             directory = Path(temporary).resolve()
             directory.chmod(0o755)
-            values = render_stack(directory)
+            (directory / 'pharos-password-blacklists').mkdir(mode=0o755)
+            provider = os.environ.get('KEYCLOAK_QA_PROVIDER')
+            if provider:
+                archive = Path(provider)
+                mounted = directory / 'pharos-qa-providers/pharos-qa-password-reauth.jar'
+                mounted.parent.mkdir(mode=0o755)
+                shutil.copyfile(archive, mounted)
+                mounted.chmod(0o444)
+            values = render_stack(directory, keycloak_qa_provider_digest=(
+                sha256(archive.read_bytes()).hexdigest() if provider else ''))
             tls = directory / 'tls'
             tls.mkdir()
             subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
@@ -245,6 +274,9 @@ class KeycloakRoleTests(unittest.TestCase):
                     self.assertEqual(discovery['issuer'], 'https://localhost:18443/realms/master')
                     time.sleep(1)
                 token = login()
+                if provider:
+                    listeners = request('/admin/serverinfo', token=token)['providers']['eventsListener']['providers']
+                    self.assertIn('pharos-qa-grant-audit-events', listeners)
                 request('/admin/realms', {'realm': 'persistence-check', 'enabled': True}, token)
                 request('/admin/realms/persistence-check/users',
                         {'username': 'persistent-user', 'enabled': True}, token)
