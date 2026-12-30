@@ -14,6 +14,7 @@ import org.keycloak.models.KeycloakSessionFactory;
 /** Observes the actual issuer event emitted by Keycloak during a scoped grant operation. */
 public final class QaIssuerRejectionEventFactory implements EventListenerProviderFactory {
     public static final String ID = "pharos-qa-grant-audit-events";
+    private static final System.Logger DIAGNOSTICS = System.getLogger("io.llight.keycloak.qa.grant-audit-diagnostics");
     private static final ThreadLocal<Observation> CURRENT = new ThreadLocal<>();
 
     /** Restricts observation to the synchronous request and registered realm and client. */
@@ -52,7 +53,7 @@ public final class QaIssuerRejectionEventFactory implements EventListenerProvide
     }
 
     /** Accept only the stock emitted error event, without retaining credentials or event details. */
-    static void observe(Event event) {
+    static boolean observe(Event event) {
         Observation current = CURRENT.get();
         if (current != null && event != null
                 && event.getType() == EventType.CODE_TO_TOKEN_ERROR
@@ -60,7 +61,9 @@ public final class QaIssuerRejectionEventFactory implements EventListenerProvide
                 && Objects.equals(current.realm, event.getRealmId())
                 && Objects.equals(current.client, event.getClientId())) {
             current.invalidCodeRejection = true;
+            return true;
         }
+        return false;
     }
 
     @Override
@@ -68,7 +71,18 @@ public final class QaIssuerRejectionEventFactory implements EventListenerProvide
         return new EventListenerProvider() {
             @Override
             public void onEvent(Event event) {
-                observe(event);
+                if (event == null || event.getType() != EventType.CODE_TO_TOKEN_ERROR || observe(event)) {
+                    return;
+                }
+                // A stock error can arrive outside the synchronous grant observer.
+                // Keep its diagnostic separate from the measured retirement record.
+                var realm = session.getContext().getRealm();
+                if (realm != null && "pharos-access-qa".equals(realm.getName())
+                        && realm.getId().equals(event.getRealmId())) {
+                    DIAGNOSTICS.log(System.Logger.Level.INFO, Errors.INVALID_CODE.equals(event.getError())
+                            ? "QA issuer emitted an invalid-code rejection outside the bound grant observation"
+                            : "QA issuer emitted a code exchange error without a bound invalid-code rejection");
+                }
             }
 
             @Override

@@ -182,6 +182,8 @@ Proof sessions use the owning app configuration `idle_timeout` as a whole number
 
 ### Shared Proof QA deployment coordinator
 
+The coordinator also manages the existing Keycloak QA realm audit settings through `keycloak.yml`. It checks the installed provider digest and verifies the effective listener and user event configuration under the same deployment lock and hold.
+
 A shared deployment hold protects an active QA assessment without blocking fix submissions or integration. `hold --reason` blocks both app and runtime promotion, including the role guard. `release-hold --reason` records the completed-run observation or owner cancellation before promotion resumes. Holds have no automatic timeout and do not stop or restart QA services.
 
 An explicit owner request to omit QA tests and validation can be recorded for one deployment with `--owner-no-validation-reason`. The batch retains a `not-run` report and the owner instruction while preserving consolidation, exact artifact identity, locking and rollback.

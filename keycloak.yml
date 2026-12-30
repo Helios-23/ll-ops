@@ -4,9 +4,20 @@
   gather_facts: false
   vars:
     keycloak_apply: false
+    keycloak_qa_audit_only: false
     keycloak_docker_only: false
   tags: keycloak
   tasks:
+    - name: Manage only the dedicated QA issuer audit configuration
+      when: keycloak_qa_audit_only | bool
+      block:
+        - name: Inspect the QA issuer audit configuration
+          ansible.builtin.include_role:
+            name: keycloak
+            tasks_from: qa_audit
+        - name: Finish the audit operation before service installation
+          ansible.builtin.meta: end_play
+
     - name: Describe the requested service changes
       ansible.builtin.debug:
         msg: |

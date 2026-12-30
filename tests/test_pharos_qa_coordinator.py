@@ -90,6 +90,45 @@ class CoordinatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'shared QA coordinator'):
             c.guard(SimpleNamespace(kind='app', artifact='/missing'), self.state)
 
+    def test_keycloak_plan_and_apply_keep_pharos_state_and_bind_the_lease(self):
+        revision = c.git(self.repo, 'rev-parse', 'HEAD')
+        c.git(self.repo, 'switch', 'main')
+        self.state.mkdir()
+        c.write(self.state / 'deployed.json', {'revision': revision})
+        plan = 'a' * 64
+        real_run = subprocess.run
+        with patch.object(c, '__file__', str(self.repo / 'bin/pharos_qa_coordinator.py')):
+            with patch.object(c.subprocess, 'run') as run:
+                def play(command, **kwargs):
+                    if command[0] != 'ansible-playbook':
+                        return real_run(command, **kwargs)
+                    self.assertEqual(command[1:6], ['keycloak.yml', '-l', 'web0', '-t', 'keycloak'])
+                    if not command[-1].startswith('@'):
+                        self.assertEqual(json.loads(command[-1]), {'keycloak_qa_audit_only': True})
+                        self.assertFalse((self.state / 'active.json').exists())
+                        return
+                    args = SimpleNamespace(kind='keycloak', artifact=command[-1][1:])
+                    with patch.dict(os.environ, kwargs['env']):
+                        self.assertEqual(c.guard(args, self.state)['plan_sha256'], plan)
+                        Path(args.artifact).write_text('{}')
+                        with self.assertRaisesRegex(ValueError, 'differs'):
+                            c.guard(args, self.state)
+                run.side_effect = play
+                c.deploy_keycloak(SimpleNamespace(apply=None), self.state)
+                c.deploy_keycloak(SimpleNamespace(apply=plan), self.state)
+        self.assertFalse((self.state / 'active.json').exists())
+        self.assertEqual(c.read(self.state / 'deployed.json'), {'revision': revision})
+        self.assertEqual(c.read(self.state / 'deployed-keycloak.json')['plan_sha256'], plan)
+
+    def test_keycloak_rejects_held_or_busy_qa(self):
+        args = SimpleNamespace(apply='a' * 64)
+        with c.locked(self.state):
+            with self.assertRaisesRegex(ValueError, 'busy'):
+                c.deploy_keycloak(args, self.state)
+        c.write(self.state / 'hold.json', {'active': True, 'reason': 'assessment'})
+        with self.assertRaisesRegex(ValueError, 'held'):
+            c.deploy_keycloak(args, self.state)
+
     def test_collector_source_review_scope_does_not_admit_runtime_or_other_helpers(self):
         for path in ('scripts/setup_observe.py', 'scripts/security_assurance/review_source_facts.py',
                      'tests/check/test_setup_observe.py', 'tests/check/proof_project_retention.mjs'):

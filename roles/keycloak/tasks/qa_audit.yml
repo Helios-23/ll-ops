@@ -1,0 +1,148 @@
+- name: Require the dedicated QA issuer and registered provider
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'web0'
+      - groups['qa_web'] == ['web0']
+      - keycloak_hostname == 'https://auth.llight.io'
+      - keycloak_qa_provider_digest is match('^[a-f0-9]{64}$')
+
+- name: Confirm the installed audit provider matches the approved archive
+  ansible.builtin.stat:
+    path: "{{ keycloak_directory }}/pharos-qa-providers/pharos-qa-password-reauth.jar"
+    checksum_algorithm: sha256
+    follow: false
+  register: qa_audit_provider
+
+- name: Require the retained read-only provider
+  ansible.builtin.assert:
+    that:
+      - qa_audit_provider.stat.isreg | default(false)
+      - qa_audit_provider.stat.uid == 0
+      - qa_audit_provider.stat.mode == '0444'
+      - qa_audit_provider.stat.checksum == keycloak_qa_provider_digest
+
+- name: Check the dedicated QA issuer discovery document
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/realms/pharos-access-qa/.well-known/openid-configuration"
+    follow_redirects: none
+  register: qa_audit_discovery
+  failed_when: qa_audit_discovery.json.issuer != keycloak_hostname ~ '/realms/pharos-access-qa'
+
+- name: Authenticate the existing Keycloak operator for QA audit configuration
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/realms/master/protocol/openid-connect/token"
+    method: POST
+    follow_redirects: none
+    body_format: form-urlencoded
+    body:
+      client_id: admin-cli
+      grant_type: password
+      username: "{{ keycloak_admin_user }}"
+      password: "{{ keycloak_admin_password }}"
+  register: qa_audit_operator
+  no_log: true
+
+- name: Inspect the QA realm event configuration
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/admin/realms/pharos-access-qa/events/config"
+    headers:
+      Authorization: "Bearer {{ qa_audit_operator.json.access_token }}"
+    follow_redirects: none
+  register: qa_audit_current
+  no_log: true
+
+- name: Require a readable event configuration
+  ansible.builtin.assert:
+    that:
+      - qa_audit_current.json.eventsEnabled is boolean
+      - qa_audit_current.json.eventsListeners | type_debug == 'list'
+      - qa_audit_current.json.enabledEventTypes | default([]) | type_debug == 'list'
+
+- name: Preserve existing listeners and event types while enabling issuer audit
+  ansible.builtin.set_fact:
+    qa_audit_desired: >-
+      {{ qa_audit_current.json | combine({
+        'eventsEnabled': true,
+        'eventsExpiration': qa_audit_current.json.eventsExpiration | default(86400),
+        'eventsListeners': (qa_audit_current.json.eventsListeners + ['pharos-qa-grant-audit-events']) | unique | list,
+        'enabledEventTypes': (qa_audit_current.json.enabledEventTypes | default([]) +
+          ['CODE_TO_TOKEN', 'CODE_TO_TOKEN_ERROR']) | unique | list
+          if qa_audit_current.json.enabledEventTypes | default([]) | length > 0 else []
+      }) }}
+  no_log: true
+
+- name: Check for retained stock issuer events without exporting event details
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/admin/realms/pharos-access-qa/events?type={{ item }}&max=1"
+    headers:
+      Authorization: "Bearer {{ qa_audit_operator.json.access_token }}"
+    follow_redirects: none
+  loop: [CODE_TO_TOKEN, CODE_TO_TOKEN_ERROR]
+  register: qa_audit_events
+  no_log: true
+
+- name: Bind this plan to the observed issuer and desired configuration
+  ansible.builtin.set_fact:
+    qa_audit_plan_sha256: >-
+      {{ [keycloak_qa_provider_digest, qa_audit_current.json, qa_audit_desired] | to_json(sort_keys=true) | hash('sha256') }}
+  no_log: true
+
+- name: Report the redacted V10.4.2 audit plan
+  ansible.builtin.debug:
+    msg:
+      realm: pharos-access-qa
+      events_enabled: "{{ qa_audit_current.json.eventsEnabled }}"
+      retention_seconds: "{{ qa_audit_current.json.eventsExpiration | default(0) }}"
+      listener_registered: "{{ 'pharos-qa-grant-audit-events' in qa_audit_current.json.eventsListeners }}"
+      stock_logger_registered: "{{ 'jboss-logging' in qa_audit_current.json.eventsListeners }}"
+      issuance_stored: "{{ qa_audit_events.results[0].json | length > 0 }}"
+      rejection_stored: "{{ qa_audit_events.results[1].json | length > 0 }}"
+      change_required: "{{ qa_audit_current.json != qa_audit_desired }}"
+      plan_sha256: "{{ qa_audit_plan_sha256 }}"
+
+- name: Apply only a reviewed, unchanged QA issuer audit plan
+  when: keycloak_qa_audit_apply | default(false) | bool and not ansible_check_mode
+  block:
+    - name: Require an active Keycloak coordinator lease
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ playbook_dir }}/bin/pharos_qa_coordinator.py"
+          - guard
+          - --kind
+          - keycloak
+          - --artifact
+          - "{{ keycloak_qa_audit_artifact }}"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      register: qa_audit_lease
+
+    - name: Reject a stale audit plan before writing
+      ansible.builtin.assert:
+        that:
+          - (qa_audit_lease.stdout | from_json).plan_sha256 == qa_audit_plan_sha256
+
+    - name: Enable the missing QA audit settings
+      ansible.builtin.uri:
+        url: "{{ keycloak_hostname }}/admin/realms/pharos-access-qa/events/config"
+        method: PUT
+        headers:
+          Authorization: "Bearer {{ qa_audit_operator.json.access_token }}"
+        body_format: json
+        body: "{{ qa_audit_desired }}"
+        follow_redirects: none
+        status_code: [200, 204]
+      when: qa_audit_current.json != qa_audit_desired
+      changed_when: true
+      no_log: true
+
+    - name: Verify the effective QA issuer audit settings
+      ansible.builtin.uri:
+        url: "{{ keycloak_hostname }}/admin/realms/pharos-access-qa/events/config"
+        headers:
+          Authorization: "Bearer {{ qa_audit_operator.json.access_token }}"
+        follow_redirects: none
+      register: qa_audit_effective
+      failed_when: qa_audit_effective.json != qa_audit_desired
+      no_log: true

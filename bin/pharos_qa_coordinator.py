@@ -1,4 +1,4 @@
-"""Consolidate committed fixes and serialize validated web0 Proof deployments."""
+"""Consolidate committed fixes and serialize validated web0 QA deployments."""
 import argparse
 import base64
 from contextlib import contextmanager
@@ -308,12 +308,52 @@ def guard(args, state):
     if args.kind != lease['kind'] or str(Path(args.artifact).resolve()) != lease['artifact'] or digest(args.artifact) != lease['sha256']:
         raise ValueError('Deployment input differs from the validated coordinator artifact.')
     result = {'batch': lease['batch'], 'authorized': True}
+    if args.kind == 'keycloak':
+        config = read(Path(args.artifact))
+        if config['keycloak_qa_audit_revision'] != git(Path(__file__).resolve().parents[1], 'rev-parse', 'HEAD'):
+            raise ValueError('Keycloak audit source changed after the coordinator plan.')
+        result['plan_sha256'] = config['keycloak_qa_audit_plan']
     if args.kind == 'runtime':
         sources = lease.get('migration_sources')
         if not sources or digest(sources['path']) != sources['sha256']:
             raise ValueError('Runtime deployment requires the intact migration sources from its batch.')
         result.update(migration_sources=sources, package_sha256=lease['sha256'])
     return result
+
+
+def deploy_keycloak(args, state):
+    """Bind the audit-only play to the reviewed ops revision and exact realm plan."""
+    ops = Path(__file__).resolve().parents[1]
+    with locked(state):
+        require_unheld(state)
+        clean(ops)
+        revision = git(ops, 'rev-parse', 'HEAD')
+        if git(ops, 'branch', '--show-current') != 'main' or current(ops) != revision:
+            raise ValueError('Keycloak audit requires the clean, pushed ops main revision.')
+        command = ['ansible-playbook', 'keycloak.yml', '-l', 'web0', '-t', 'keycloak', '--extra-vars']
+        variables = {'keycloak_qa_audit_only': True}
+        if not args.apply:
+            subprocess.run(command + [json.dumps(variables)], cwd=ops, check=True)
+            return {'status': 'planned', 'revision': revision}
+        if not re.fullmatch(r'[a-f0-9]{64}', args.apply):
+            raise ValueError('Expected the SHA-256 of the reviewed Keycloak audit plan.')
+        batch = secrets.token_hex(12)
+        artifact = (state / (batch + '-keycloak.json')).resolve()
+        variables.update(keycloak_qa_audit_apply=True, keycloak_qa_audit_plan=args.apply,
+                         keycloak_qa_audit_revision=revision, keycloak_qa_audit_artifact=str(artifact))
+        write(artifact, variables)
+        lease = dict(batch=batch, kind='keycloak', artifact=str(artifact), sha256=digest(artifact),
+                     pid=os.getpid(), token=secrets.token_hex(32))
+        environment = dict(os.environ, PHAROS_QA_COORDINATOR_LEASE=lease['token'],
+                           PHAROS_QA_COORDINATOR_STATE=str(state))
+        write(state / 'active.json', lease)
+        try:
+            subprocess.run(command + ['@' + str(artifact)], cwd=ops, env=environment, check=True)
+            result = dict(batch=batch, revision=revision, plan_sha256=args.apply, status='verified')
+            write(state / 'deployed-keycloak.json', result)
+            return result
+        finally:
+            (state / 'active.json').unlink(missing_ok=True)
 
 
 def verify_login_archive(artifact, app_id, report, state, variables):
@@ -667,7 +707,9 @@ def main():
     sub = commands.add_parser('hold'); sub.add_argument('--reason', required=True)
     sub = commands.add_parser('release-hold'); sub.add_argument('--reason', required=True)
     sub = commands.add_parser('abandon'); sub.add_argument('--batch', required=True); sub.add_argument('--reason', required=True)
-    sub = commands.add_parser('guard'); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--artifact', required=True)
+    sub = commands.add_parser('guard'); sub.add_argument('--kind', choices=['app', 'runtime', 'keycloak'], required=True); sub.add_argument('--artifact', required=True)
+    sub = commands.add_parser('deploy-keycloak', help='Configure only the existing web0 QA issuer audit.')
+    sub.add_argument('--apply', metavar='PLAN_SHA256', help='Apply a reviewed audit plan. Default is plan only.')
     sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
     sub.add_argument('--owner-no-validation-reason', help='Use only for an explicit owner instruction to deploy this web0 QA batch without tests or validation; the report must say not-run.')
     sub=commands.add_parser('deploy-collectors')
@@ -685,6 +727,7 @@ def main():
             result = {'pending': read(state / 'queue.json', []), 'integration': read(state / 'integration.json'), 'deployed': read(state / 'deployed.json'), 'hold': read(state / 'hold.json'), 'active': {k: v for k, v in (read(state / 'active.json', {}) or {}).items() if k != 'token'}}
             result['deployed_collectors']={key:value for key,value in read(state/'deployed-collectors.json',{}).items()
                 if key not in {'inputs','owner_instruction'}}
+            result['deployed_keycloak'] = read(state / 'deployed-keycloak.json')
             if result['integration']:
                 result['integration']['status'] = read(candidate_path(state, result['integration']['batch']), {}).get('status', 'unknown')
         else:
