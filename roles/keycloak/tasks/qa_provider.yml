@@ -1,0 +1,64 @@
+- name: Require a dedicated validated QA provider replacement
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'web0'
+      - groups['qa_web'] == ['web0']
+      - keycloak_hostname == 'https://auth.llight.io'
+      - keycloak_qa_audit_baseline is match('^[a-f0-9]{64}$')
+      - keycloak_qa_audit_candidate == keycloak_qa_provider_digest
+      - keycloak_qa_audit_candidate is match('^[a-f0-9]{64}$')
+    quiet: true
+
+- name: Read the retained installed provider identity
+  ansible.builtin.stat:
+    path: "{{ keycloak_directory }}/pharos-qa-providers/pharos-qa-password-reauth.jar"
+    follow: false
+    checksum_algorithm: sha256
+  register: qa_audit_provider
+
+- name: Require the exact private read-only provider baseline
+  ansible.builtin.assert:
+    that:
+      - qa_audit_provider.stat.isreg | default(false)
+      - qa_audit_provider.stat.uid == 0
+      - qa_audit_provider.stat.mode == '0444'
+      - qa_audit_provider.stat.checksum == keycloak_qa_audit_baseline
+    quiet: true
+
+- name: Confirm the running issuer matches that baseline
+  ansible.builtin.command:
+    argv: [docker, exec, keycloak-keycloak-1, sha256sum, /opt/keycloak/providers/pharos-qa-password-reauth.jar]
+  register: qa_provider_running
+  changed_when: false
+  failed_when: qa_provider_running.stdout.split() | first != keycloak_qa_audit_baseline
+
+- name: Bind the provider-only plan without reading or changing event settings
+  ansible.builtin.set_fact:
+    qa_provider_plan: "{{ [keycloak_qa_audit_baseline, keycloak_qa_audit_candidate, 'issuer-response-policy'] | to_json | hash('sha256') }}"
+
+- name: Report the scoped provider plan
+  ansible.builtin.debug:
+    msg:
+      scope: issuer-response-policy
+      baseline: "{{ keycloak_qa_audit_baseline }}"
+      candidate: "{{ keycloak_qa_audit_candidate }}"
+      plan_sha256: "{{ qa_provider_plan }}"
+
+- name: Apply only the unchanged provider plan under its coordinator lease
+  when: keycloak_qa_audit_apply | default(false) | bool and not ansible_check_mode
+  block:
+    - name: Require the active provider coordinator lease
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/bin/pharos_qa_coordinator.py", guard, --kind, keycloak, --artifact, "{{ keycloak_qa_audit_artifact }}"]
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      register: qa_provider_lease
+    - name: Refuse a changed provider plan before promotion
+      ansible.builtin.assert:
+        that:
+          - (qa_provider_lease.stdout | from_json).plan_sha256 == qa_provider_plan
+          - (qa_provider_lease.stdout | from_json).provider_sha256 == keycloak_qa_audit_candidate
+        quiet: true
+    - name: Promote the provider with the existing exact-artifact rollback
+      ansible.builtin.include_tasks: qa_audit_provider.yml

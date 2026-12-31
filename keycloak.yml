@@ -5,9 +5,20 @@
   vars:
     keycloak_apply: false
     keycloak_qa_audit_only: false
+    keycloak_qa_provider_only: false
     keycloak_docker_only: false
   tags: keycloak
   tasks:
+    - name: Manage only a validated QA response-policy provider
+      when: keycloak_qa_provider_only | bool
+      block:
+        - name: Inspect the dedicated provider replacement
+          ansible.builtin.include_role:
+            name: keycloak
+            tasks_from: qa_provider
+        - name: Finish provider replacement before audit or service installation
+          ansible.builtin.meta: end_play
+
     - name: Manage only the dedicated QA issuer audit configuration
       when: keycloak_qa_audit_only | bool
       block:
