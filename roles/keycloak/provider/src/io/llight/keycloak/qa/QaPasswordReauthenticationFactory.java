@@ -19,9 +19,69 @@ import org.keycloak.protocol.oidc.OIDCLoginProtocol;
 import org.keycloak.protocol.oidc.OIDCLoginProtocolFactory;
 import org.keycloak.protocol.oidc.OIDCProviderConfig;
 import org.keycloak.sessions.AuthenticationSessionModel;
+import org.keycloak.protocol.oidc.utils.OIDCResponseType;
+import org.keycloak.provider.ProviderConfigProperty;
+import org.keycloak.representations.idm.ClientPolicyExecutorConfigurationRepresentation;
+import org.keycloak.services.clientpolicy.ClientPolicyContext;
+import org.keycloak.services.clientpolicy.ClientPolicyEvent;
+import org.keycloak.services.clientpolicy.ClientPolicyException;
+import org.keycloak.services.clientpolicy.context.AuthorizationRequestContext;
+import org.keycloak.services.clientpolicy.executor.ClientPolicyExecutorProvider;
+import org.keycloak.services.clientpolicy.executor.ClientPolicyExecutorProviderFactory;
+import org.keycloak.models.KeycloakSessionFactory;
+import org.keycloak.Config;
 
 /** Keeps the standard OIDC implementation and enforces the QA password-change freshness policy. */
 public final class QaPasswordReauthenticationFactory extends OIDCLoginProtocolFactory {
+    /** Optional authorization policy; enabling its profile leaves all stock login processing intact. */
+    public static final class ResponseTypeFactory implements ClientPolicyExecutorProviderFactory {
+        public static final String ID = "pharos-oidc-response-types";
+
+        @Override
+        public ClientPolicyExecutorProvider<?> create(KeycloakSession session) {
+            return new ResponseTypes();
+        }
+
+        @Override
+        public String getId() { return ID; }
+
+        @Override
+        public String getHelpText() { return "Allow authorization code and ID-token responses without access-token issuance."; }
+
+        @Override
+        public List<ProviderConfigProperty> getConfigProperties() { return List.of(); }
+
+        @Override
+        public void init(Config.Scope config) {}
+
+        @Override
+        public void postInit(KeycloakSessionFactory factory) {}
+
+        @Override
+        public void close() {}
+    }
+
+    private static final class ResponseTypes
+            implements ClientPolicyExecutorProvider<ClientPolicyExecutorConfigurationRepresentation> {
+        @Override
+        public String getProviderId() { return ResponseTypeFactory.ID; }
+
+        @Override
+        public void executeOnEvent(ClientPolicyContext context) throws ClientPolicyException {
+            if (context.getEvent() != ClientPolicyEvent.AUTHORIZATION_REQUEST) return;
+            if (context instanceof AuthorizationRequestContext authorization) {
+                OIDCResponseType type = authorization.getParsedResponseType();
+                if (type != null && (type.hasSingleResponseType(OIDCResponseType.CODE)
+                        || type.hasSingleResponseType(OIDCResponseType.ID_TOKEN)
+                        || (type.hasResponseType(OIDCResponseType.CODE)
+                            && type.hasResponseType(OIDCResponseType.ID_TOKEN)
+                            && !type.hasResponseType(OIDCResponseType.TOKEN)
+                            && !type.hasResponseType(OIDCResponseType.NONE)))) return;
+            }
+            throw new ClientPolicyException("unsupported_response_type", "The requested response type is not permitted.");
+        }
+    }
+
     @Override
     public int order() {
         return super.order() + 1;

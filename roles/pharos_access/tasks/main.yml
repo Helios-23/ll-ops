@@ -294,6 +294,9 @@
     loop_var: pharos_access_builtin_client
     label: "{{ pharos_access_builtin_client.key }}"
 
+- name: Bind the approved response-type guard in the QA issuer
+  ansible.builtin.include_tasks: qa_oidc_response_policy.yml
+
 - name: Inspect the QA password policy data supplied by the operator
   ansible.builtin.stat:
     path: "{{ pharos_access_password_blocklist_path }}"

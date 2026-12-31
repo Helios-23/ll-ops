@@ -15,6 +15,8 @@ pharos_access_refresh_token_policy:
   offlineSessionMaxLifespanEnabled: true
   offlineSessionMaxLifespan: 5184000
 pharos_access_builtin_client_policy:
+  pharos:
+    consentRequired: true
   pharos-provisioner:
     fullScopeAllowed: false
   account:
@@ -28,5 +30,27 @@ pharos_access_builtin_client_policy:
   broker:
     standardFlowEnabled: false
 pharos_access_settings: {}
+pharos_access_oidc_response_policy:
+  profiles:
+    - name: pharos-response-types
+      description: Permit authorization code and ID-token response types without access-token responses.
+      executors:
+        - executor: pharos-oidc-response-types
+          configuration: {}
+  policies:
+    - name: pharos-response-types
+      enabled: true
+      conditions:
+        - condition: any-client
+          configuration: {}
+      profiles: [pharos-response-types]
 pharos_access_runtime_conf: /etc/pharos-access/runtime.conf
 pharos_access_database_env_file: ""
+
+pharos_access_rsa_profiles:
+  - name: pharos-rsa-signing-3072
+    provider: rsa-generated
+    algorithm: RS256
+  - name: pharos-rsa-encryption-3072
+    provider: rsa-enc-generated
+    algorithm: RSA-OAEP-256

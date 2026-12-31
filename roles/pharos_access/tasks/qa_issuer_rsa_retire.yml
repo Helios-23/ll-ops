@@ -1,0 +1,18 @@
+- name: Validate the superseded component identifier
+  ansible.builtin.assert:
+    that:
+      - pharos_access_rsa_previous.id is match('^[0-9a-fA-F-]{36}$')
+      - pharos_access_rsa_previous.providerType == 'org.keycloak.keys.KeyProvider'
+  no_log: true
+
+- name: Disable superseded RSA use while preserving its operator-owned key material
+  ansible.builtin.uri:
+    url: "{{ pharos_issuer_origin | default('https://auth.llight.io') }}/admin/realms/{{ pharos_issuer_realm | default('pharos-access-qa') }}/components/{{ pharos_access_rsa_previous.id }}"
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    body_format: json
+    body: "{{ pharos_access_rsa_previous | combine({'config':pharos_access_rsa_previous.config | combine({'active':['false'],'enabled':['false']})}) }}"
+    status_code: 204
+    follow_redirects: none
+  no_log: true

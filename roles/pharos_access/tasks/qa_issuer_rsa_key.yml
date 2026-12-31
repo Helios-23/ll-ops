@@ -1,0 +1,48 @@
+- name: Bind the exact owned issuer key profile
+  ansible.builtin.set_fact:
+    pharos_access_rsa_existing: "{{ pharos_access_crypto_keys.json | selectattr('name','equalto',pharos_access_rsa_profile.name) | list }}"
+  no_log: true
+
+- name: Reject ambiguous ownership or a conflicting replacement profile
+  ansible.builtin.assert:
+    that:
+      - >-
+        ('pharos-rsa-signing-3072' == pharos_access_rsa_profile.name and
+         pharos_access_rsa_profile.provider == 'rsa-generated' and pharos_access_rsa_profile.algorithm == 'RS256') or
+        ('pharos-rsa-encryption-3072' == pharos_access_rsa_profile.name and
+         pharos_access_rsa_profile.provider == 'rsa-enc-generated' and pharos_access_rsa_profile.algorithm == 'RSA-OAEP-256')
+      - pharos_access_rsa_existing | length <= 1
+      - >-
+        pharos_access_rsa_existing | length == 0 or
+        (pharos_access_rsa_existing[0].providerId == pharos_access_rsa_profile.provider and
+         pharos_access_rsa_existing[0].config.algorithm == [pharos_access_rsa_profile.algorithm] and
+         (pharos_access_rsa_existing[0].config.keySize[0] | int) >= 3072 and
+         (pharos_access_rsa_existing[0].config.keySize[0] | int) <= 4096 and
+         pharos_access_rsa_existing[0].config.active == ['true'] and
+         pharos_access_rsa_existing[0].config.enabled == ['true'])
+  no_log: true
+
+- name: Create the approved replacement without overwriting any existing key material
+  ansible.builtin.uri:
+    url: "{{ pharos_issuer_origin | default('https://auth.llight.io') }}/admin/realms/{{ pharos_issuer_realm | default('pharos-access-qa') }}/components"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    body_format: json
+    body:
+      name: "{{ pharos_access_rsa_profile.name }}"
+      providerId: "{{ pharos_access_rsa_profile.provider }}"
+      providerType: org.keycloak.keys.KeyProvider
+      parentId: "{{ pharos_access_crypto_realm.json.id }}"
+      config:
+        priority: ['200']
+        algorithm: ["{{ pharos_access_rsa_profile.algorithm }}"]
+        keySize: ['3072']
+        active: ['true']
+        enabled: ['true']
+    status_code: 201
+    follow_redirects: none
+  when:
+    - pharos_access_issuer_crypto_apply | default(true) | bool
+    - pharos_access_rsa_existing | length == 0
+  no_log: true

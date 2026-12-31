@@ -40,6 +40,9 @@
     or ('fullScopeAllowed' in pharos_access_builtin_client.value and
         pharos_access_qa_client.json[0].fullScopeAllowed !=
         pharos_access_builtin_client.value.fullScopeAllowed)
+    or ('consentRequired' in pharos_access_builtin_client.value and
+        (pharos_access_qa_client.json[0].consentRequired | default(false)) !=
+        pharos_access_builtin_client.value.consentRequired)
   no_log: true
 
 - name: Limit the provisioner to its declared role scope

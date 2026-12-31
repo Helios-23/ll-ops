@@ -40,6 +40,55 @@ def render_stack(directory, **overrides):
 
 
 class KeycloakRoleTests(unittest.TestCase):
+    def test_rsa_profile_bounds_and_retirement_are_scoped(self):
+        import re
+        environment=jinja2.Environment(undefined=jinja2.StrictUndefined)
+        environment.tests['match']=lambda value,pattern: bool(re.match(pattern,value))
+        environment.filters['bool']=bool
+        key_tasks=yaml.safe_load((ROOT/'roles/pharos_access/tasks/qa_issuer_rsa_key.yml').read_text())
+        assertions=next(task['ansible.builtin.assert']['that'] for task in key_tasks if 'ansible.builtin.assert' in task)
+        profile=dict(name='pharos-rsa-signing-3072',provider='rsa-generated',algorithm='RS256')
+        for size,expected in ((3072,True),(3071,False),(4096,True),(4097,False)):
+            current=dict(providerId='rsa-generated',config=dict(algorithm=['RS256'],keySize=[str(size)],active=['true'],enabled=['true']))
+            values=dict(pharos_access_rsa_profile=profile,pharos_access_rsa_existing=[current])
+            with self.subTest(size=size):
+                self.assertEqual(all(environment.compile_expression(expr)(**values) for expr in assertions),expected)
+        values['pharos_access_rsa_existing']=[current,current]
+        self.assertFalse(all(environment.compile_expression(expr)(**values) for expr in assertions))
+        values['pharos_access_rsa_existing']=[]
+        self.assertTrue(all(environment.compile_expression(expr)(**values) for expr in assertions))
+
+        tasks=yaml.safe_load((ROOT/'roles/pharos_access/tasks/qa_issuer_crypto.yml').read_text())
+        retire=next(task for task in tasks if task.get('ansible.builtin.include_tasks')=='qa_issuer_rsa_retire.yml')
+        for provider,size,enabled,expected in (
+            ('rsa-generated',2048,'true',True),('rsa-generated',3072,'true',False),
+            ('rsa-enc-generated',2048,'false',False),('aes-generated',2048,'true',False)):
+            values=dict(pharos_access_issuer_crypto_apply=True,
+                pharos_access_rsa_previous=dict(providerId=provider,config=dict(keySize=[str(size)],enabled=[enabled])))
+            with self.subTest(provider=provider,size=size,enabled=enabled):
+                self.assertEqual(all(environment.compile_expression(expr)(**values) for expr in retire['when']),expected)
+
+    def test_response_guard_registration_preserves_other_installed_entries(self):
+        builder=runpy.run_path(str(ROOT/'bin/build_keycloak_qa_provider.py'))
+        resources=ROLE/'provider/resources'
+        descriptor=builder['RESPONSE_DESCRIPTOR']
+        registration=(resources/descriptor).read_bytes()
+        for previous in (b'',b'other.ExecutorFactory\n',registration):
+            with self.subTest(previous=bool(previous)),tempfile.TemporaryDirectory() as temporary:
+                baseline=Path(temporary)/'baseline.jar';candidate=Path(temporary)/'candidate.jar'
+                entries={builder['PROTOCOL_DESCRIPTOR']:(resources/builder['PROTOCOL_DESCRIPTOR']).read_bytes(),
+                    builder['PROTOCOL_CLASS']+'.class':b'owned prior protocol','audit.class':b'unchanged audit'}
+                if previous:entries[descriptor]=previous
+                with ZipFile(baseline,'w') as archive:
+                    for name,data in entries.items():archive.writestr(name,data)
+                with ZipFile(candidate,'w') as archive:
+                    builder['retain_provider_entries'](archive,baseline,resources,response_guard=True)
+                with ZipFile(candidate) as archive:
+                    self.assertEqual(archive.read('audit.class'),entries['audit.class'])
+                    actual=archive.read(descriptor).splitlines()
+                    self.assertEqual(actual.count(registration.strip()),1)
+                    if previous==b'other.ExecutorFactory\n':self.assertIn(b'other.ExecutorFactory',actual)
+
     def test_provisioner_scope_reconciliation_preserves_only_its_declared_assignment(self):
         tasks=yaml.safe_load((ROOT/'roles/pharos_access/tasks/qa_provisioner_scopes.yml').read_text())
         remove=next(task for task in tasks if task.get('ansible.builtin.uri',{}).get('method')=='DELETE')

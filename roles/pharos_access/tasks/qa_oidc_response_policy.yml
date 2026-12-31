@@ -1,0 +1,40 @@
+- name: Read only the custom issuer response policy documents
+  ansible.builtin.uri:
+    url: "https://auth.llight.io/admin/realms/pharos-access-qa/client-policies/{{ item }}{{ '?include-global-profiles=false' if item == 'profiles' else '' }}"
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    follow_redirects: none
+    return_content: true
+  loop: [profiles, policies]
+  register: pharos_access_current_response_policies
+  changed_when: false
+  no_log: true
+
+- name: Require bounded custom policy documents before merging
+  ansible.builtin.assert:
+    that:
+      - item.json[item.item] | type_debug == 'list'
+      - item.json[item.item] | length <= 128
+      - item.json[item.item] | selectattr('name', 'equalto', 'pharos-response-types') | list | length <= 1
+    fail_msg: The current issuer response policy cannot be merged safely.
+  loop: "{{ pharos_access_current_response_policies.results }}"
+  no_log: true
+
+- name: Reconcile only the declared response-type profile and binding
+  ansible.builtin.uri:
+    url: "https://auth.llight.io/admin/realms/pharos-access-qa/client-policies/{{ item.item }}"
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    body_format: json
+    body: >-
+      {{ item.json | combine({item.item:
+        (item.json[item.item] | rejectattr('name', 'equalto', 'pharos-response-types') | list)
+        + pharos_access_oidc_response_policy[item.item]}) }}
+    follow_redirects: none
+    status_code: [200, 204]
+  loop: "{{ pharos_access_current_response_policies.results }}"
+  when: >-
+    (item.json[item.item] | selectattr('name', 'equalto', 'pharos-response-types') | list)
+    != pharos_access_oidc_response_policy[item.item]
+  no_log: true

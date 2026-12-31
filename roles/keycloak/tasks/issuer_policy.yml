@@ -31,7 +31,7 @@
     msg:
       realm: "{{ pharos_issuer_realm }}"
       mode: "{{ (pharos_access_issuer_crypto_apply | bool) | ternary('apply', 'plan') }}"
-      planned_request_key_creation: "{{ pharos_access_qa_request_keys | length == 0 }}"
+      minimum_rsa_bits: 3072
       key_wrapping: RSA-OAEP-256
       content_encryption: AES-GCM
       previous_totp_algorithm: "{{ keycloak_issuer_policy_realm.json.otpPolicyAlgorithm }}"
