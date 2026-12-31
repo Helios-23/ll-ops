@@ -83,11 +83,12 @@ def prepare_database_tls_inputs(directory, values):
     (directory/'compose.yml').write_text(yaml.safe_dump(compose,sort_keys=False))
 
 
-def prepare_database_application(command, values):
+def prepare_database_application(command, values, before_reconcile=None):
     """Apply the exact restricted-role SQL before starting the disposable issuer."""
     result=subprocess.run([*command,'up','-d','--wait','--wait-timeout','120','--pull','never','database'],
         capture_output=True,text=True,timeout=150)
     if result.returncode:raise RuntimeError('The disposable issuer database did not become ready')
+    if before_reconcile is not None:before_reconcile()
     result=subprocess.run([*command,'exec','-T','--env','PHAROS_KEYCLOAK_APPLICATION_PASSWORD',
         'database','psql','-X','-U','keycloak','-d','keycloak','-v','ON_ERROR_STOP=1'],
         input=(ROLE/'files/database_application.sql').read_text(),capture_output=True,text=True,timeout=30,
@@ -297,7 +298,10 @@ class KeycloakRoleTests(unittest.TestCase):
             stack = yaml.safe_load((directory / 'compose.yml').read_text())
             database = stack['services']['database']
             self.assertEqual(database['command'], ['postgres', '-c', 'password_encryption=scram-sha-256',
-                                                    '-c', 'scram_iterations=600000'])
+                '-c', 'scram_iterations=600000', '-c', 'ssl=on', '-c', 'ssl_min_protocol_version=TLSv1.2',
+                '-c', 'ssl_prefer_server_ciphers=on', '-c', 'ssl_cert_file=/etc/postgresql/tls/server.crt',
+                '-c', 'ssl_key_file=/etc/postgresql/tls/server.key', '-c', 'hba_file=/etc/postgresql/tls/pg_hba.conf',
+                '-c', 'ident_file=/etc/postgresql/tls/pg_ident.conf'])
             server = stack['services']['keycloak']
             self.assertEqual(database['mem_limit'], '512m')
             self.assertEqual(server['mem_limit'], '1536m')
@@ -309,8 +313,9 @@ class KeycloakRoleTests(unittest.TestCase):
                 self.assertRegex(service['image'], r'^(?:.+@)?sha256:[a-f0-9]{64}$')
             self.assertEqual(server['depends_on']['database']['condition'], 'service_healthy')
             self.assertIn('KC_BOOTSTRAP_ADMIN_USERNAME=ll-admin', (directory / 'keycloak.env').read_text())
-            self.assertIn('KC_DB_URL=jdbc:postgresql://database:5432/keycloak?scramMaxIterations=600000',
-                          (directory / 'keycloak.env').read_text())
+            environment=(directory/'keycloak.env').read_text()
+            self.assertTrue('KC_DB_USERNAME=keycloak_app' in environment)
+            self.assertTrue('sslmode=verify-full' in environment and 'scramMaxIterations=600000' in environment)
             self.assertNotIn(values['keycloak_credentials']['admin_password'],
                              (directory / 'postgres.env').read_text())
             unit = (directory / 'keycloak.service').read_text()
