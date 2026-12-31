@@ -225,7 +225,7 @@
   when: pharos_access_realm.status == 404
   no_log: true
 
-- name: Require single-use refresh tokens in the existing QA realm
+- name: Require single-use refresh tokens and absolute offline expiration in the existing QA realm
   ansible.builtin.uri:
     url: https://auth.llight.io/admin/realms/pharos-access-qa
     method: PUT
@@ -241,6 +241,8 @@
     - >
       (pharos_access_realm.json.revokeRefreshToken | default(false)) != pharos_access_refresh_token_policy.revokeRefreshToken
       or (pharos_access_realm.json.refreshTokenMaxReuse | default(-1)) != pharos_access_refresh_token_policy.refreshTokenMaxReuse
+      or (pharos_access_realm.json.offlineSessionMaxLifespanEnabled | default(false)) != pharos_access_refresh_token_policy.offlineSessionMaxLifespanEnabled
+      or (pharos_access_realm.json.offlineSessionMaxLifespan | default(0)) != pharos_access_refresh_token_policy.offlineSessionMaxLifespan
   no_log: true
 
 - name: Read the dedicated QA realm event configuration

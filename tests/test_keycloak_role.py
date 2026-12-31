@@ -40,6 +40,32 @@ def render_stack(directory, **overrides):
 
 
 class KeycloakRoleTests(unittest.TestCase):
+    def test_provisioner_scope_reconciliation_preserves_only_its_declared_assignment(self):
+        tasks=yaml.safe_load((ROOT/'roles/pharos_access/tasks/qa_provisioner_scopes.yml').read_text())
+        remove=next(task for task in tasks if task.get('ansible.builtin.uri',{}).get('method')=='DELETE')
+        assign=next(task for task in tasks if task.get('ansible.builtin.uri',{}).get('method')=='PUT')
+        environment=jinja2.Environment(undefined=jinja2.StrictUndefined)
+        role=dict(id=str(uuid.uuid4()),name='roles')
+        profile=dict(id=str(uuid.uuid4()),name='profile')
+        client=str(uuid.uuid4())
+        for defaults,optional,expected in (([role],[],[]),([role,profile],[role],['DELETE','DELETE']),([],[],['PUT'])):
+            with self.subTest(defaults=[row['name'] for row in defaults],optional=[row['name'] for row in optional]):
+                results=[dict(item='default-client-scopes',json=defaults),dict(item='optional-client-scopes',json=optional)]
+                values=dict(pharos_access_qa_client=dict(json=[dict(id=client)]),
+                    pharos_access_provisioner_role_scope=[role],pharos_access_provisioner_scopes=dict(results=results))
+                actions=[]
+                for result in results:
+                    for scope in result['json']:
+                        current=dict(values,item=(result,scope))
+                        if environment.compile_expression(remove['when'])(**current):
+                            actions.append(('DELETE',environment.from_string(remove['ansible.builtin.uri']['url']).render(current)))
+                if environment.compile_expression(assign['when'])(**values):
+                    actions.append(('PUT',environment.from_string(assign['ansible.builtin.uri']['url']).render(values)))
+                self.assertEqual([method for method,_ in actions],expected)
+                for _,url in actions:
+                    self.assertTrue(url.startswith('https://auth.llight.io/admin/realms/pharos-access-qa/clients/'+client+'/'))
+                self.assertNotIn(('DELETE','https://auth.llight.io/admin/realms/pharos-access-qa/clients/'+client+'/default-client-scopes/'+role['id']),actions)
+
     def test_hosted_issuer_policy_does_not_require_development_realm(self):
         play, = yaml.safe_load((ROOT / 'keycloak_issuer_policy.yml').read_text())
         reconciliation = [task for task in play['tasks'] if 'ansible.builtin.include_role' in task]

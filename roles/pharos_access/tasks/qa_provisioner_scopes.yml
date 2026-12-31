@@ -1,0 +1,63 @@
+- name: Read the realm scope declarations
+  ansible.builtin.uri:
+    url: https://auth.llight.io/admin/realms/pharos-access-qa/client-scopes
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    follow_redirects: none
+    return_content: true
+  register: pharos_access_provisioner_scope_catalog
+  changed_when: false
+  no_log: true
+
+- name: Read only the provisioner scope assignments
+  ansible.builtin.uri:
+    url: "https://auth.llight.io/admin/realms/pharos-access-qa/clients/{{ pharos_access_qa_client.json[0].id }}/{{ item }}"
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    follow_redirects: none
+    return_content: true
+  loop: [default-client-scopes, optional-client-scopes]
+  register: pharos_access_provisioner_scopes
+  changed_when: false
+  no_log: true
+
+- name: Bind the required role scope before changing assignments
+  ansible.builtin.set_fact:
+    pharos_access_provisioner_role_scope: "{{ pharos_access_provisioner_scope_catalog.json | selectattr('name', 'equalto', 'roles') | list }}"
+  no_log: true
+
+- name: Require the exact realm role scope and bounded current assignment identifiers
+  ansible.builtin.assert:
+    that:
+      - pharos_access_provisioner_role_scope | length == 1
+      - pharos_access_provisioner_role_scope[0].protocol == 'openid-connect'
+      - pharos_access_provisioner_role_scope[0].id is match('^[0-9a-fA-F-]{36}$')
+      - pharos_access_provisioner_scopes.results | map(attribute='json') | flatten | length <= 128
+      - >-
+        (pharos_access_provisioner_scopes.results | map(attribute='json') | flatten | map(attribute='id') | select('match', '^[0-9a-fA-F-]{36}$') | list | length)
+        == (pharos_access_provisioner_scopes.results | map(attribute='json') | flatten | length)
+    fail_msg: The provisioner scope declarations could not be bound safely.
+  no_log: true
+
+- name: Remove only undeclared provisioner scope assignments
+  ansible.builtin.uri:
+    url: "https://auth.llight.io/admin/realms/pharos-access-qa/clients/{{ pharos_access_qa_client.json[0].id }}/{{ item.0.item }}/{{ item.1.id }}"
+    method: DELETE
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    follow_redirects: none
+    status_code: 204
+  loop: "{{ pharos_access_provisioner_scopes.results | subelements('json') }}"
+  when: item.0.item == 'optional-client-scopes' or item.1.name != 'roles'
+  no_log: true
+
+- name: Assign the required provisioner role scope when absent
+  ansible.builtin.uri:
+    url: "https://auth.llight.io/admin/realms/pharos-access-qa/clients/{{ pharos_access_qa_client.json[0].id }}/default-client-scopes/{{ pharos_access_provisioner_role_scope[0].id }}"
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    follow_redirects: none
+    status_code: 204
+  when: "'roles' not in (pharos_access_provisioner_scopes.results[0].json | map(attribute='name') | list)"
+  no_log: true

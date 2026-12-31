@@ -465,7 +465,7 @@ The standalone access service runs at https://access.llight.io on the shared QA 
 
 The pharos_access.yml playbook defaults to a plan. Its role validates binary and browser hashes against the approved local gate, stages an immutable release, configures `pharos-access-qa`, and enables pharos-access.service. The application binds 127.0.0.1:7624 behind its dedicated Nginx tenant. Certbot issues the access certificate through a dedicated webroot without stopping Nginx; the renewal hook validates and reloads Nginx. Existing runtime and other Nginx sites are preserved.
 
-The dedicated QA realm rotates refresh tokens on use and allows zero reuse. Clients that refresh a session must retain the replacement token returned by Keycloak.
+The dedicated QA realm rotates refresh tokens on use and allows zero reuse. Clients that refresh a session must retain the replacement token returned by Keycloak. Offline refresh grants have a 60-day absolute expiration. The provisioner receives only the default roles scope and has no optional scopes; reconciliation preserves its existing service-account role mappings.
 
 The dedicated QA Account and Admin consoles accept exact HTTPS console-root redirects. Use the console root URL to sign in, then navigate within the console. The realm's built-in admin CLI has password grants disabled, and the broker client has interactive sign-in disabled. Keycloak enforces bearer-only access for its realm-management client. Application sign-in uses the registered browser callbacks, and provisioning uses the confidential service account. Master realm operator authentication is configured separately.
 

@@ -12,7 +12,11 @@ pharos_denylist_digest: 7baf9176eb59551947ef7d4d47654da4e17d02251dc905292e10844f
 pharos_access_refresh_token_policy:
   revokeRefreshToken: true
   refreshTokenMaxReuse: 0
+  offlineSessionMaxLifespanEnabled: true
+  offlineSessionMaxLifespan: 5184000
 pharos_access_builtin_client_policy:
+  pharos-provisioner:
+    fullScopeAllowed: false
   account:
     redirectUris: [https://auth.llight.io/realms/pharos-access-qa/account, https://auth.llight.io/realms/pharos-access-qa/account/]
   account-console:
