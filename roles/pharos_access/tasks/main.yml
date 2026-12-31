@@ -297,6 +297,14 @@
 - name: Bind the approved response-type guard in the QA issuer
   ansible.builtin.include_tasks: qa_oidc_response_policy.yml
 
+- name: Reconcile the dedicated short-lived Access service clients
+  ansible.builtin.include_tasks: qa_service_client.yml
+  loop: "{{ pharos_access_service_clients | dict2items }}"
+  loop_control:
+    loop_var: pharos_access_service_client
+    label: "{{ pharos_access_service_client.key }}"
+  when: pharos_access_service_client.value in pharos_access_environment
+
 - name: Inspect the QA password policy data supplied by the operator
   ansible.builtin.stat:
     path: "{{ pharos_access_password_blocklist_path }}"

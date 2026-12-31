@@ -1,0 +1,121 @@
+- name: Read the exact Access service client
+  ansible.builtin.uri:
+    url: "https://auth.llight.io/admin/realms/pharos-access-qa/clients?clientId={{ pharos_access_service_client.key | urlencode }}&max=2"
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    return_content: true
+    follow_redirects: none
+  register: pharos_access_service_client_current
+  no_log: true
+
+- name: Require one owned service client or an unused client identity
+  ansible.builtin.assert:
+    that:
+      - pharos_access_service_client_current.json | length <= 1
+      - >-
+        pharos_access_service_client_current.json | length == 0 or
+        (pharos_access_service_client_current.json[0].clientId == pharos_access_service_client.key and
+         pharos_access_service_client_current.json[0].protocol == 'openid-connect' and
+         pharos_access_service_client_current.json[0].id is match('^[0-9a-fA-F-]{36}$') and
+         (pharos_access_service_client_current.json[0].attributes | default({})).get('pharos.service-purpose') == pharos_access_service_client.key)
+    quiet: true
+  no_log: true
+
+- name: Declare only the service purpose and its finite issuer grant
+  ansible.builtin.set_fact:
+    pharos_access_service_client_desired:
+      clientId: "{{ pharos_access_service_client.key }}"
+      protocol: openid-connect
+      enabled: true
+      publicClient: false
+      clientAuthenticatorType: client-secret
+      secret: "{{ pharos_access_environment[pharos_access_service_client.value] }}"
+      serviceAccountsEnabled: true
+      standardFlowEnabled: false
+      directAccessGrantsEnabled: false
+      implicitFlowEnabled: false
+      fullScopeAllowed: false
+      defaultClientScopes: []
+      optionalClientScopes: []
+      redirectUris: []
+      webOrigins: []
+      attributes:
+        access.token.lifespan: '60'
+        client_credentials.use_refresh_token: 'false'
+        pharos.service-purpose: "{{ pharos_access_service_client.key }}"
+      protocolMappers:
+        - name: access-audience
+          protocol: openid-connect
+          protocolMapper: oidc-audience-mapper
+          consentRequired: false
+          config:
+            included.custom.audience: pharos-access
+            access.token.claim: 'true'
+            id.token.claim: 'false'
+            introspection.token.claim: 'true'
+  no_log: true
+
+- name: Create the missing purpose-specific service client
+  ansible.builtin.uri:
+    url: https://auth.llight.io/admin/realms/pharos-access-qa/clients
+    method: POST
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    body_format: json
+    body: "{{ pharos_access_service_client_desired }}"
+    status_code: 201
+    follow_redirects: none
+  when: pharos_access_service_client_current.json | length == 0
+  no_log: true
+
+- name: Read the owned service client's credential for idempotent reconciliation
+  ansible.builtin.uri:
+    url: "https://auth.llight.io/admin/realms/pharos-access-qa/clients/{{ pharos_access_service_client_current.json[0].id }}/client-secret"
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    return_content: true
+    follow_redirects: none
+  register: pharos_access_service_client_secret
+  when: pharos_access_service_client_current.json | length == 1
+  no_log: true
+
+- name: Compare the exact owned client policy without server-generated mapper IDs
+  ansible.builtin.set_fact:
+    pharos_access_service_client_matches: >-
+      {% set result = namespace(matches=true) %}
+      {% set current = pharos_access_service_client_current.json[0] %}
+      {% for key, value in pharos_access_service_client_desired.items() %}
+      {% if key == 'secret' %}
+      {% if pharos_access_service_client_secret.json.value != value %}{% set result.matches = false %}{% endif %}
+      {% elif key == 'attributes' %}
+      {% for attribute, expected in value.items() %}
+      {% if current.get('attributes', {}).get(attribute) != expected %}{% set result.matches = false %}{% endif %}
+      {% endfor %}
+      {% elif key == 'protocolMappers' %}
+      {% if current.get(key, []) | length != 1 %}{% set result.matches = false %}
+      {% else %}
+      {% for field, expected in value[0].items() %}
+      {% if current[key][0].get(field) != expected %}{% set result.matches = false %}{% endif %}
+      {% endfor %}
+      {% endif %}
+      {% elif current.get(key) != value %}{% set result.matches = false %}
+      {% endif %}
+      {% endfor %}
+      {{ result.matches }}
+  when: pharos_access_service_client_current.json | length == 1
+  no_log: true
+
+- name: Reconcile only the owned service client policy
+  ansible.builtin.uri:
+    url: "https://auth.llight.io/admin/realms/pharos-access-qa/clients/{{ pharos_access_service_client_current.json[0].id }}"
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ pharos_access_admin.json.access_token }}"
+    body_format: json
+    body: "{{ pharos_access_service_client_desired }}"
+    status_code: 204
+    follow_redirects: none
+  when:
+    - pharos_access_service_client_current.json | length == 1
+    - not pharos_access_service_client_matches | trim | bool
+  no_log: true

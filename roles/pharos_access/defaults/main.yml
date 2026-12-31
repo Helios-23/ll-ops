@@ -30,6 +30,10 @@ pharos_access_builtin_client_policy:
   broker:
     standardFlowEnabled: false
 pharos_access_settings: {}
+pharos_access_service_clients:
+  pharos-access-authorization: PHAROS_ACCESS_AUTHORIZATION_SECRET
+  pharos-access-management: PHAROS_ACCESS_MANAGEMENT_SECRET
+  pharos-proof-policy: PHAROS_PROOF_ACCESS_POLICY_SECRET
 pharos_access_oidc_response_policy:
   profiles:
     - name: pharos-response-types
