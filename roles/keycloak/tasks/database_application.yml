@@ -1,0 +1,25 @@
+- name: Start only the issuer database before application credential admission
+  ansible.builtin.command:
+    argv: [docker, compose, --project-name, keycloak, --file, "{{ keycloak_directory }}/compose.yml", up, -d, --wait, --wait-timeout, '120', --pull, never, database]
+  register: keycloak_database_start
+  changed_when: "'Started' in keycloak_database_start.stderr or 'Created' in keycloak_database_start.stderr or 'Recreated' in keycloak_database_start.stderr"
+
+- name: Provision the restricted issuer identity using the retained maintenance identity
+  ansible.builtin.command:
+    argv: [docker, compose, --project-name, keycloak, --file, "{{ keycloak_directory }}/compose.yml", exec, -T, --env, PHAROS_KEYCLOAK_APPLICATION_PASSWORD, database, psql, -X, -U, keycloak, -d, keycloak, -v, ON_ERROR_STOP=1]
+    stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/files/database_application.sql') }}"
+  environment:
+    PHAROS_KEYCLOAK_APPLICATION_PASSWORD: "{{ (keycloak_credentials_raw.content | b64decode | from_json).database_application_password }}"
+  register: keycloak_database_application
+  changed_when: "'CREATE ROLE' in keycloak_database_application.stdout or 'ALTER ' in keycloak_database_application.stdout"
+  no_log: true
+
+- name: Admit the application credential over the verified database transport before issuer startup
+  ansible.builtin.command:
+    argv: [docker, compose, --project-name, keycloak, --file, "{{ keycloak_directory }}/compose.yml", exec, -T, --env, PGPASSWORD, database, psql, -X, "host=database dbname=keycloak user=keycloak_app sslmode=verify-full sslrootcert=/etc/postgresql/tls/ca.crt connect_timeout=5", -A, -t, -v, ON_ERROR_STOP=1, -c, "SELECT current_user"]
+  environment:
+    PGPASSWORD: "{{ (keycloak_credentials_raw.content | b64decode | from_json).database_application_password }}"
+  register: keycloak_database_application_login
+  changed_when: false
+  failed_when: keycloak_database_application_login.rc != 0 or keycloak_database_application_login.stdout | trim != 'keycloak_app'
+  no_log: true

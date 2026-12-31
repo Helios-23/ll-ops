@@ -143,6 +143,17 @@ def nginx_requests(sampled_at, paths=None):
     return count if supported else None
 
 
+def correlation_identity(data, line):
+    """Retain one bounded producer identity, never substitute a generated ID for missing correlation."""
+    names = ("request_id", "correlation_id", "trace_id")
+    values = ([data[name] for name in names if name in data] if data else
+              [match[1] for match in re.finditer(r"\b(?:request_id|correlation_id|trace_id)=([^\s]+)", line)])
+    if not values or any(not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}", value)
+                         for value in values):
+        return None
+    return values[0] if len(set(values)) == 1 else None
+
+
 def log_entry(origin, identity, line, collected):
     """Normalize timestamp, severity and message while stripping common inline credentials."""
     if not line.strip() or "PRIVATE KEY-----" in line or "\x00" in line:
@@ -178,12 +189,14 @@ def log_entry(origin, identity, line, collected):
         found = re.search(r"(?i)\b(debug|warning|warn|error|critical|fatal|emerg|alert)\b", line[:160])
         level = found[0].lower() if found else "info"
     level = {"warn": "warning", "fatal": "critical", "emerg": "critical", "alert": "critical"}.get(level, level)
+    correlation = correlation_identity(data, line)
     return {
         "collector_key": digest(origin, identity, line),
         "observed_at": (stamp or collected).isoformat(),
         "severity": level if level in {"debug", "info", "warning", "error", "critical"} else "info",
         "source": origin.encode()[-100:].decode(errors="ignore"),
         "message": message,
+        **({"correlation_id": correlation} if correlation is not None else {}),
     }
 
 

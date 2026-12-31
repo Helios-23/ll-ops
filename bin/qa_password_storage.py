@@ -43,14 +43,21 @@ def inventory(container, administrator):
 
 
 def authenticate(container, role, secret):
-    """Check the retained password over TCP with a fresh database connection."""
+    """Check application credentials over TCP and the issuer's local peer maintenance boundary."""
     if not secret or any(c in secret for c in '\r\n\0'):
         raise ValueError('Unsupported retained database credential')
+    if container == ISSUER and role == 'keycloak':
+        if sql(container, role, 'SELECT 1;') != '1':
+            raise RuntimeError('Issuer peer maintenance admission failed')
+        return
+    connection = ('host=database dbname=keycloak sslmode=verify-full '
+                  'sslrootcert=/etc/postgresql/tls/ca.crt connect_timeout=5'
+                  if container == ISSUER else 'host=127.0.0.1 dbname=postgres connect_timeout=5')
     # This shell only transfers an existing secret from stdin to libpq's environment.
     transfer = 'IFS= read -r PGPASSWORD || exit 64; export PGPASSWORD; exec psql "$@"'
     result = command(['docker', 'exec', '-i', '--user', 'postgres', container,
         'sh', '-c', transfer, 'psql', '-XqAtw', '-U', role,
-        '-d', 'host=127.0.0.1 dbname=postgres connect_timeout=5', '-c', 'SELECT 1'],
+        '-d', connection, '-c', 'SELECT 1'],
         (secret+'\n').encode())
     if result.strip() != b'1':
         raise RuntimeError('Retained database credential did not authenticate')
@@ -102,10 +109,20 @@ def retained_passwords():
     environment = dict(item.split(b'=', 1) for item in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in item)
     issuer = json.loads(command(['docker', 'inspect', ISSUER]))[0]
     issuer_env = dict(item.split('=', 1) for item in issuer['Config']['Env'])
+    issuer_passwords = {'keycloak': issuer_env['POSTGRES_PASSWORD']}
+    service = json.loads(command(['docker', 'inspect', 'keycloak-keycloak-1']))[0]
+    service_env = dict(item.split('=', 1) for item in service['Config']['Env'])
+    if service_env.get('KC_DB_USERNAME') == 'keycloak_app':
+        secret = service_env.get('KC_DB_PASSWORD')
+        if not secret or secret == issuer_passwords['keycloak']:
+            raise ValueError('The issuer application credential is missing or not separated')
+        issuer_passwords['keycloak_app'] = secret
+    elif service_env.get('KC_DB_USERNAME') != 'keycloak':
+        raise ValueError('The issuer application database identity is unrecognized')
     return {
         APPLICATION: ('postgres', {'postgres': Path('/opt/pharos-services/postgresql/secrets/bootstrap').read_text().rstrip('\n'),
             'pharos085_preflight': environment[b'PHAROS_QA085_PREFLIGHT_PASSWORD'].decode()}),
-        ISSUER: ('keycloak', {'keycloak': issuer_env['POSTGRES_PASSWORD']}),
+        ISSUER: ('keycloak', issuer_passwords),
     }
 
 

@@ -4,6 +4,8 @@ keycloak_https_port: 8443
 keycloak_bind_address: 127.0.0.1
 # Existing readable files on the target; the role does not issue or replace certificates.
 keycloak_tls_directory: /etc/keycloak/tls
+keycloak_database_tls_directory: "{{ keycloak_directory }}/database-tls"
+keycloak_database_ca_directory: "{{ keycloak_directory }}/database-ca"
 keycloak_admin_user: qa-admin
 # Define these in the encrypted group_vars/qa_web/vault.yml, never here.
 keycloak_admin_password: ""

@@ -16,6 +16,20 @@ SPEC.loader.exec_module(storage)
 
 
 class PasswordStorage(unittest.TestCase):
+    def test_issuer_maintenance_and_application_admission_use_their_own_transport(self):
+        with patch.object(storage, 'command', return_value=b'1') as command:
+            storage.authenticate(storage.ISSUER, 'keycloak', 'local-check-only')
+            self.assertNotIn('host=database', str(command.call_args))
+            self.assertEqual(command.call_args.args[1], b'SELECT 1;')
+            storage.authenticate(storage.ISSUER, 'keycloak_app', 'local-check-only')
+            argv, supplied = command.call_args.args
+            connection = argv[argv.index('-d')+1]
+            self.assertIn('dbname=keycloak', connection)
+            self.assertIn('sslmode=verify-full', connection)
+            self.assertIn('sslrootcert=/etc/postgresql/tls/ca.crt', connection)
+            self.assertEqual(supplied, b'local-check-only\n')
+            self.assertNotIn('local-check-only', argv)
+
     def test_apply_requires_a_validated_runtime_before_reading_credentials(self):
         with patch.object(storage.os, 'geteuid', return_value=0), \
              patch.object(storage.socket, 'gethostname', return_value='pharos01'), \

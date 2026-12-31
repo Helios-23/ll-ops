@@ -26,10 +26,13 @@ ROLE = ROOT / 'roles/keycloak'
 def render_stack(directory, **overrides):
     values = yaml.safe_load((ROLE / 'defaults/main.yml').read_text())
     values.update(keycloak_directory=str(directory), keycloak_tls_directory=str(directory / 'tls'),
+                  keycloak_database_tls_directory=str(directory/'database-tls'),
+                  keycloak_database_ca_directory=str(directory/'database-ca'),
                   keycloak_hostname='https://localhost:18443', keycloak_https_port=18443,
                   keycloak_admin_user='ll-admin',
                   keycloak_credentials={'admin_password': uuid.uuid4().hex,
-                                        'database_password': uuid.uuid4().hex})
+                                        'database_password': uuid.uuid4().hex,
+                                        'database_application_password': uuid.uuid4().hex+uuid.uuid4().hex})
     values.update(overrides)
     environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
     environment.filters['to_json'] = json.dumps
@@ -37,6 +40,60 @@ def render_stack(directory, **overrides):
         (directory / template.name.removesuffix('.j2')).write_text(
             environment.from_string(template.read_text()).render(values))
     return values
+
+
+def prepare_database_tls_inputs(directory, values):
+    """Execute the role's exact certificate commands with disposable local paths."""
+    environment=jinja2.Environment(undefined=jinja2.StrictUndefined)
+    tasks=yaml.safe_load((ROLE/'tasks/database_tls.yml').read_text())
+    def render(value, current=values):
+        return environment.from_string(value).render(current)
+    for task in tasks:
+        copy=task.get('ansible.builtin.copy')
+        if copy:
+            target=Path(render(copy['dest']))
+            if not target.is_relative_to(directory):raise RuntimeError('Database TLS test input escaped its stage')
+            target.parent.mkdir(parents=True,exist_ok=True)
+            if 'content' in copy:target.write_text(render(copy['content']))
+            else:shutil.copyfile(render(copy['src']),target)
+            target.chmod(int(copy['mode'],8))
+        command=task.get('ansible.builtin.command',{})
+        if command.get('argv',[None])[0]!='openssl':continue
+        for item in task.get('loop',[None]):
+            current=dict(values,item=render(item)) if isinstance(item,str) else values
+            argv=[render(value,current) for value in command['argv']]
+            for flag in ('-out','-keyout'):
+                if flag in argv:Path(argv[argv.index(flag)+1]).parent.mkdir(parents=True,exist_ok=True)
+            subprocess.run(argv,check=True,capture_output=True)
+    # Certificate provisioning on macOS keeps host ownership. Stage those bytes as
+    # the pinned image's own PostgreSQL UID inside this disposable container only.
+    compose=yaml.safe_load((directory/'compose.yml').read_text())
+    database=compose['services']['database']
+    for mount in database['volumes']:
+        if isinstance(mount,dict) and mount.get('target')=='/etc/postgresql/tls':
+            mount['target']='/staged-database-tls'
+    script='\n'.join((
+        'mkdir -p /etc/postgresql/tls',
+        'cp /staged-database-tls/server.key /staged-database-tls/server.crt /staged-database-tls/ca.crt /staged-database-tls/pg_hba.conf /staged-database-tls/pg_ident.conf /etc/postgresql/tls/',
+        'chmod 700 /etc/postgresql/tls',
+        'chmod 600 /etc/postgresql/tls/server.key',
+        'chown -R postgres:postgres /etc/postgresql/tls',
+        'exec /usr/local/bin/docker-entrypoint.sh "$@"'))
+    database['entrypoint']=['sh','-ec',script,'database-certificate-stage']
+    (directory/'compose.yml').write_text(yaml.safe_dump(compose,sort_keys=False))
+
+
+def prepare_database_application(command, values):
+    """Apply the exact restricted-role SQL before starting the disposable issuer."""
+    result=subprocess.run([*command,'up','-d','--wait','--wait-timeout','120','--pull','never','database'],
+        capture_output=True,text=True,timeout=150)
+    if result.returncode:raise RuntimeError('The disposable issuer database did not become ready')
+    result=subprocess.run([*command,'exec','-T','--env','PHAROS_KEYCLOAK_APPLICATION_PASSWORD',
+        'database','psql','-X','-U','keycloak','-d','keycloak','-v','ON_ERROR_STOP=1'],
+        input=(ROLE/'files/database_application.sql').read_text(),capture_output=True,text=True,timeout=30,
+        env=dict(os.environ,PHAROS_KEYCLOAK_APPLICATION_PASSWORD=values['keycloak_credentials']['database_application_password']))
+    if result.returncode:raise RuntimeError('The exact issuer application identity SQL failed')
+    return 'CREATE ROLE' in result.stdout or 'ALTER ' in result.stdout
 
 
 class KeycloakRoleTests(unittest.TestCase):
@@ -314,6 +371,7 @@ class KeycloakRoleTests(unittest.TestCase):
                 mounted.chmod(0o444)
             values = render_stack(directory, keycloak_qa_provider_digest=(
                 sha256(archive.read_bytes()).hexdigest() if provider else ''))
+            prepare_database_tls_inputs(directory,values)
             tls = directory / 'tls'
             tls.mkdir()
             subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
@@ -343,6 +401,7 @@ class KeycloakRoleTests(unittest.TestCase):
                     'password': values['keycloak_credentials']['admin_password']}).encode())['access_token']
 
             try:
+                prepare_database_application(command, values)
                 subprocess.run(command + ['up', '-d', '--wait', '--wait-timeout', '240', '--pull', 'never'], check=True)
                 for _ in range(2):
                     discovery = request('/realms/master/.well-known/openid-configuration')
