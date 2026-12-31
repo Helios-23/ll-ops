@@ -1,0 +1,131 @@
+- name: Require the confined Pharos app log directory
+  ansible.builtin.assert:
+    that:
+      - pharos_deploy_log_dir == '/var/log/pharos'
+      - pharos_deploy_owner is match('^[a-z_][a-z0-9_-]*$')
+      - pharos_deploy_group is match('^[a-z_][a-z0-9_-]*$')
+    quiet: true
+
+- name: Require the installed app log rotation tool
+  ansible.builtin.stat:
+    path: /usr/sbin/logrotate
+    follow: false
+  register: pharos_deploy_logrotate_tool
+
+- name: Refuse an unenforced app log retention policy
+  ansible.builtin.assert:
+    that:
+      - pharos_deploy_logrotate_tool.stat.isreg | default(false)
+      - pharos_deploy_logrotate_tool.stat.executable | default(false)
+    fail_msg: Install the approved local logrotate package before this runtime rollout.
+
+- name: Read installed app configuration paths for log custody
+  ansible.builtin.find:
+    paths: /srv/pharos/apps
+    patterns: app.conf
+    recurse: true
+    follow: false
+    file_type: file
+  register: pharos_deploy_log_configs
+
+- name: Read only installed app configurations for log destinations
+  ansible.builtin.slurp:
+    src: "{{ item.path }}"
+  loop: "{{ pharos_deploy_log_configs.files | selectattr('path', 'match', '^/srv/pharos/apps/[a-zA-Z0-9_-]+/app[.]conf$') | list }}"
+  register: pharos_deploy_log_config_raw
+  no_log: true
+
+- name: Start the installed app log destination set
+  ansible.builtin.set_fact:
+    pharos_deploy_app_log_paths: []
+
+- name: Require one confined app log destination per configuration
+  ansible.builtin.assert:
+    that:
+      - destinations | length <= 1
+      - destinations | reject('match', '^/var/log/pharos/(?!runtime[.]log$)[a-zA-Z0-9_-]+[.]log$') | list | length == 0
+    quiet: true
+  vars:
+    destinations: "{{ (item.content | b64decode).splitlines() | select('match', '^log_path=') | map('regex_replace', '^log_path=', '') | list }}"
+  loop: "{{ pharos_deploy_log_config_raw.results }}"
+  no_log: true
+
+- name: Collect the confined installed app log destinations
+  ansible.builtin.set_fact:
+    pharos_deploy_app_log_paths: "{{ (pharos_deploy_app_log_paths + destinations) | unique | sort }}"
+  vars:
+    destinations: "{{ (item.content | b64decode).splitlines() | select('match', '^log_path=') | map('regex_replace', '^log_path=', '') | list }}"
+  loop: "{{ pharos_deploy_log_config_raw.results }}"
+  no_log: true
+
+- name: Inspect the app log directory without following aliases
+  ansible.builtin.stat:
+    path: "{{ pharos_deploy_log_dir }}"
+    follow: false
+  register: pharos_deploy_log_directory
+
+- name: Refuse an aliased app log directory
+  ansible.builtin.assert:
+    that:
+      - not pharos_deploy_log_directory.stat.exists or pharos_deploy_log_directory.stat.isdir | default(false)
+      - not pharos_deploy_log_directory.stat.islnk | default(false)
+    quiet: true
+
+- name: Keep the app log directory private
+  ansible.builtin.file:
+    path: "{{ pharos_deploy_log_dir }}"
+    state: directory
+    owner: "{{ pharos_deploy_owner }}"
+    group: "{{ pharos_deploy_group }}"
+    mode: '0700'
+
+- name: Inspect app log destinations without following aliases
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop: "{{ pharos_deploy_app_log_paths }}"
+  register: pharos_deploy_app_logs
+
+- name: Refuse aliased or non-file app log destinations
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or item.stat.isreg | default(false)
+      - not item.stat.islnk | default(false)
+    quiet: true
+  loop: "{{ pharos_deploy_app_logs.results }}"
+
+- name: Initialize missing app logs without replacing retained records
+  ansible.builtin.copy:
+    dest: "{{ item }}"
+    content: ''
+    force: false
+    owner: "{{ pharos_deploy_owner }}"
+    group: "{{ pharos_deploy_group }}"
+    mode: '0600'
+  loop: "{{ pharos_deploy_app_log_paths }}"
+
+- name: Enforce owner-only access on existing app logs
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: file
+    follow: false
+    owner: "{{ pharos_deploy_owner }}"
+    group: "{{ pharos_deploy_group }}"
+    mode: '0600'
+  loop: "{{ pharos_deploy_app_log_paths }}"
+
+- name: Install the finite app log retention policy
+  ansible.builtin.template:
+    src: app-logrotate.j2
+    dest: /etc/logrotate.d/pharos-apps
+    owner: root
+    group: root
+    mode: '0600'
+    validate: /usr/sbin/logrotate --debug %s
+  when: pharos_deploy_app_log_paths | length > 0
+
+- name: Enable the daily app log retention scheduler
+  ansible.builtin.systemd:
+    name: logrotate.timer
+    enabled: true
+    state: started
