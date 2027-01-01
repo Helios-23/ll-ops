@@ -366,7 +366,7 @@ keycloak_bind_address: 127.0.0.1
 keycloak_proxy_headers: xforwarded
 ```
 
-The bind remains loopback. The dedicated `roles/keycloak_nginx` first installs only the new auth HTTP challenge site, issues a trusted certificate using `certbot certonly --webroot`, then copies the certificate chain/key into `/etc/keycloak/tls` for container UID 1000. It does not stop Nginx, edit existing virtual hosts, or open additional firewall ports. After Keycloak is healthy, it enables the auth HTTPS site and gracefully reloads Nginx only after `nginx -t` succeeds. A failed site validation restores that site's previous configuration. PostgreSQL and Keycloak's management port remain unpublished.
+The bind remains loopback. The dedicated `roles/keycloak_nginx` first installs only the new auth HTTP challenge site, issues a trusted certificate using `certbot certonly --webroot`, then copies the certificate chain/key into `/etc/keycloak/tls` for container UID 1000. It does not stop Nginx, edit existing virtual hosts, or open additional firewall ports. After Keycloak is healthy, it enables the auth HTTPS site and gracefully reloads Nginx only after `nginx -t` succeeds. A failed site validation restores that site's previous configuration. PostgreSQL remains internal to Compose. The Keycloak management port is available only on host loopback.
 
 The frontend uses the existing public ports 80/443. The upstream is certificate-verified HTTPS on `127.0.0.1:8443`, with SNI `auth.llight.io`. Nginx overwrites forwarded identity headers and Keycloak uses a fixed HTTPS origin. A scoped certbot deploy hook updates only the auth container certificate copies and validates/reloads Nginx; Keycloak reloads certificates every five minutes. No shared runtime or Pharos app is deployed by this playbook.
 
@@ -404,7 +404,16 @@ Initial admin username comes from `keycloak_admin_user`: `ll-admin` on the share
 
 Before acceptance, verify HTTPS discovery and readiness twice, create a test realm/account, stop/start the service and confirm that account survives. A host reboot test must be scheduled explicitly to avoid interrupting shared QA services. Back up PostgreSQL with `pg_dump` into protected storage and prove restore into an isolated database before claiming backup acceptance. No reboot or backup acceptance is implied by enabling the unit.
 
-The Docker role now uses idempotent built-in download/copy modules for its official signing key and apt source instead of shell pipelines, and rejects unsupported distributions before package changes. The Keycloak health probe uses HTTP only on its unpublished management port; browser traffic requires HTTPS.
+The Docker role now uses idempotent built-in download/copy modules for its official signing key and apt source instead of shell pipelines, and rejects unsupported distributions before package changes. The Keycloak management interface binds to loopback on web0. Browser traffic requires HTTPS.
+
+Keycloak exposes its built-in login counters at http://localhost:9000/metrics on web0. A local Prometheus scraper can collect the endpoint directly. Successful logins use an empty error label and rejections have an error value. Use the counter increase over the reporting window to account for restarts.
+
+    sum by (realm) (increase(keycloak_user_events_total{event="login"}[5m]))
+    sum by (realm) (increase(keycloak_user_events_total{event="login",error!=""}[5m]))
+
+On web0, run the existing Keycloak inspection script with the metrics action to capture a JSON snapshot without operator credentials. Retain its correlation ID and UTC timestamp when replaying that snapshot. An empty realm map means no login series was present. A snapshot ID identifies one scrape of aggregate counters.
+
+    python3 tests/check_keycloak_live.py metrics
 
 This role installs the identity server only. Realm/client/policy provisioning, private test mailbox routing, external Pharos HTTPS configuration and Stripe sandbox end-to-end validation are separate acceptance steps. Until Brevo delivery is restored, captured email proves activation flow but not real mailbox delivery.
 

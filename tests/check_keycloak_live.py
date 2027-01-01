@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Validate the deployed auth tenant without printing credentials or tokens."""
 import argparse
+from datetime import datetime, timezone
+from http.client import HTTPConnection
 import json
 import os
 import re
@@ -9,15 +11,56 @@ import secrets
 import ssl
 import urllib.parse
 import urllib.request
+from uuid import uuid4
 
 ORIGIN = 'https://auth.llight.io'
 
 
+def login_metrics(raw):
+    """Return one correlated counter snapshot without exporting individual login data."""
+    metric = 'keycloak_user_events_total'
+    if '# TYPE ' + metric + ' counter' not in raw.splitlines():
+        raise ValueError('The Keycloak user event counter is unavailable.')
+    totals = {}
+    for line in raw.splitlines():
+        if not line.startswith(metric + '{'):
+            continue
+        labels, separator, value = line[len(metric) + 1:].partition('} ')
+        if not separator:
+            raise ValueError('Malformed Keycloak event counter.')
+        tags = dict(re.findall(r'(\w+)="([^"\\]*)"', labels))
+        if tags.get('event') != 'login':
+            continue
+        realm = tags.get('realm')
+        if not realm or 'error' not in tags or not re.fullmatch(r'\d+(?:\.0+)?', value.strip()):
+            raise ValueError('The login counter is missing its realm, result or count.')
+        counter = totals.setdefault(realm, {'accepted': 0, 'rejected': 0})
+        counter['rejected' if tags['error'] else 'accepted'] += int(value.split('.')[0])
+    return dict(correlation_id=uuid4().hex, timestamp_utc=datetime.now(timezone.utc).isoformat(),
+                metric=metric, event='login', realms=totals)
+
+
+def capture_login_metrics():
+    connection = HTTPConnection('127.0.0.1', 9000, timeout=10)
+    try:
+        connection.request('GET', '/metrics')
+        response = connection.getresponse()
+        raw = response.read(4 * 1024 * 1024 + 1)
+        if response.status != 200 or len(raw) > 4 * 1024 * 1024:
+            raise ValueError('The Keycloak metrics response was unavailable or too large.')
+        return login_metrics(raw.decode('utf-8'))
+    finally:
+        connection.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['inspect', 'create', 'verify', 'cleanup'])
+    parser.add_argument('action', choices=['inspect', 'create', 'verify', 'cleanup', 'metrics'])
     parser.add_argument('--admin-user', default='ll-admin')
     args = parser.parse_args()
+    if args.action == 'metrics':
+        print(json.dumps(capture_login_metrics(), sort_keys=True))
+        return
     credentials = json.loads(Path('/opt/keycloak/credentials.json').read_text())
     state = Path('/opt/keycloak/qa-acceptance-state.json')
     context = ssl.create_default_context()

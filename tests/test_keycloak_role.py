@@ -40,6 +40,23 @@ def render_stack(directory, **overrides):
 
 
 class KeycloakRoleTests(unittest.TestCase):
+    def test_login_metrics_correlate_one_scrape_and_keep_realm_totals(self):
+        parse = runpy.run_path(str(ROOT / 'tests/check_keycloak_live.py'))['login_metrics']
+        raw = '''# TYPE keycloak_user_events_total counter
+keycloak_user_events_total{event="login",error="",realm="qa",} 4.0
+keycloak_user_events_total{event="login",error="invalid_user_credentials",realm="qa",} 2.0
+keycloak_user_events_total{event="login",error="user_disabled",realm="qa",} 1.0
+keycloak_user_events_total{event="login",error="",realm="master",} 1.0
+keycloak_user_events_total{event="logout",error="",realm="qa",} 9.0
+'''
+        result = parse(raw)
+        self.assertEqual(result['realms'], {'qa': {'accepted': 4, 'rejected': 3},
+                                            'master': {'accepted': 1, 'rejected': 0}})
+        self.assertRegex(result['correlation_id'], r'^[a-f0-9]{32}$')
+        self.assertNotEqual(result['correlation_id'], parse(raw)['correlation_id'])
+        with self.assertRaises(ValueError):
+            parse(raw.replace('error=""', 'unrelated=""'))
+
     def test_hosted_issuer_policy_does_not_require_development_realm(self):
         play, = yaml.safe_load((ROOT / 'keycloak_issuer_policy.yml').read_text())
         reconciliation = [task for task in play['tasks'] if 'ansible.builtin.include_role' in task]
@@ -171,7 +188,11 @@ class KeycloakRoleTests(unittest.TestCase):
             self.assertEqual(server['mem_limit'], '1536m')
             self.assertNotIn('ports', database)
             self.assertTrue(stack['networks']['database']['internal'])
-            self.assertEqual(server['ports'], ['127.0.0.1:18443:8443'])
+            self.assertEqual(server['ports'], ['127.0.0.1:18443:8443', '127.0.0.1:9000:9000'])
+            env = (directory / 'keycloak.env').read_text().splitlines()
+            for option in ('KC_METRICS_ENABLED=true', 'KC_EVENT_METRICS_USER_ENABLED=true',
+                           'KC_EVENT_METRICS_USER_EVENTS=login', 'KC_EVENT_METRICS_USER_TAGS=realm'):
+                self.assertIn(option, env)
             for service in stack['services'].values():
                 self.assertEqual(service['pull_policy'], 'never')
                 self.assertRegex(service['image'], r'^(?:.+@)?sha256:[a-f0-9]{64}$')

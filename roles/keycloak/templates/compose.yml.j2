@@ -33,6 +33,7 @@ services:
         condition: service_healthy
     ports:
       - "{{ keycloak_bind_address }}:{{ keycloak_https_port }}:8443"
+      - "127.0.0.1:9000:9000"
     volumes:
       - type: bind
         source: {{ keycloak_tls_directory | to_json }}
