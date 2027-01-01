@@ -104,6 +104,19 @@ class CoordinatorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.prepare_access_runner_inputs(candidate,variables,frozen,[native])
 
+    def test_retained_collector_inputs_require_exact_deployed_source_bytes(self):
+        name='containers/keycloak/access-service-clients.json'
+        path=self.repo/name;path.parent.mkdir(parents=True);path.write_text('{"clients": []}')
+        c.git(self.repo,'add',name);c.git(self.repo,'commit','-m','owned protocol input')
+        revision=c.git(self.repo,'rev-parse','HEAD')
+        self.assertTrue(c.retained_runtime_input(self.repo,revision,revision,name))
+        self.assertFalse(c.collector_input('tests/encrypted_recovery_integrity.rs'))
+        self.assertFalse(c.retained_runtime_input(self.repo,revision,revision,name+'.backup'))
+        path.write_text('{"clients": ["changed"]}')
+        c.git(self.repo,'add',name);c.git(self.repo,'commit','-m','changed protocol input')
+        changed=c.git(self.repo,'rev-parse','HEAD')
+        self.assertFalse(c.retained_runtime_input(self.repo,revision,changed,name))
+
     def test_retained_recovery_requires_matching_success_and_exact_package_bytes(self):
         batch='a'*24;folder=self.state/batch;folder.mkdir(parents=True)
         artifact=folder/'retained.deb';artifact.write_bytes(b'previously validated package')

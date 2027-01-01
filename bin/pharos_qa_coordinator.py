@@ -935,6 +935,18 @@ def retained_runtime_input(source, runtime_revision, revision, name):
         'scripts/check.sh',
         'vendor/oxiwhisper/src/attention.rs',
         'vendor/oxiwhisper/src/decoder/sdpa.rs',
+        'Cargo.toml', 'Cargo.lock',
+        'pharos.conf.example', 'cross/packaging/debian/pharos.conf',
+        'src/crates/pharos_runtime_compiler/assets/interaction-v1.js',
+        'containers/keycloak/pharos-realm.json',
+        'containers/keycloak/access-service-clients.json',
+        'src/crates/pharos_runtime_oauth/tests/inputs/jwks-1.json',
+        'src/crates/pharos_runtime_oauth/tests/inputs/jwks-2.json',
+        'src/crates/pharos_runtime_oauth/tests/inputs/signing-1.der',
+        'src/crates/pharos_runtime_oauth/tests/inputs/signing-2.der',
+        'tests/encrypted_recovery_integrity.rs',
+        'tests/support/encrypted_security_inputs.rs',
+        'tests/user_data_migration_integrity.rs',
     }:
         return False
     deployed = git(source, 'ls-tree', runtime_revision, '--', name)
