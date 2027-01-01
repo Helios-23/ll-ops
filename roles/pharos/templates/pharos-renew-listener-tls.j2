@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+# Certificate installation and service orchestration only; TLS handling is native.
+tls_dir='{{ pharos_native_tls_directory }}'
+source_dir='/etc/letsencrypt/live/{{ pharos_domain }}'
+if [ -n "${RENEWED_LINEAGE:-}" ] && [ "$RENEWED_LINEAGE" != "$source_dir" ]; then
+    /usr/sbin/nginx -t
+    /usr/bin/systemctl reload nginx
+    exit 0
+fi
+stage_dir=$(mktemp -d "$tls_dir/.renew-XXXXXXXX")
+success=0
+published=0
+cleanup() {
+    status=$?
+    if [ "$success" -eq 0 ] && [ "$published" -eq 1 ]; then
+        /usr/bin/install -o root -g pharos -m 0644 "$stage_dir/previous.crt" "$tls_dir/fullchain.pem"
+        /usr/bin/install -o root -g pharos -m 0640 "$stage_dir/previous.key" "$tls_dir/privkey.pem"
+        /usr/bin/systemctl try-restart pharos || true
+    fi
+    rm -f -- "$stage_dir/fullchain.pem" "$stage_dir/privkey.pem" "$stage_dir/previous.crt" "$stage_dir/previous.key"
+    rmdir -- "$stage_dir"
+    exit "$status"
+}
+trap cleanup EXIT
+/usr/bin/install -m 0600 "$tls_dir/fullchain.pem" "$stage_dir/previous.crt"
+/usr/bin/install -m 0600 "$tls_dir/privkey.pem" "$stage_dir/previous.key"
+/usr/bin/install -o root -g pharos -m 0644 "$source_dir/fullchain.pem" "$stage_dir/fullchain.pem"
+/usr/bin/install -o root -g pharos -m 0640 "$source_dir/privkey.pem" "$stage_dir/privkey.pem"
+published=1
+mv -f -- "$stage_dir/fullchain.pem" "$tls_dir/fullchain.pem"
+mv -f -- "$stage_dir/privkey.pem" "$tls_dir/privkey.pem"
+was_active=0
+if /usr/bin/systemctl is-active --quiet pharos; then was_active=1; fi
+/usr/bin/systemctl try-restart pharos
+if [ "$was_active" -eq 1 ]; then
+    /usr/bin/curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
+{% if pharos_use_socket %}
+        --unix-socket '{{ pharos_socket_path }}' \
+{% else %}
+        --connect-to '{{ pharos_domain }}:443:{{ pharos_service_host }}:{{ pharos_service_port }}' \
+{% endif %}
+        'https://{{ pharos_domain }}/health' --output /dev/null
+fi
+/usr/sbin/nginx -t
+/usr/bin/systemctl reload nginx
+success=1

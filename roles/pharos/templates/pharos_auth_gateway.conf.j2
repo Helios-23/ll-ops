@@ -55,7 +55,12 @@
 
 {% for path in ['/proof/sign-in', '/proof/__pharos/keycloak/login', '/proof/__pharos/keycloak/callback'] %}
     location = {{ path }} {
-        proxy_pass http://pharos_app{% if path.endswith('/callback') %}{{ path }}{% else %}/proof/__pharos/keycloak/login{% endif %};
+        proxy_pass https://pharos_app{% if path.endswith('/callback') %}{{ path }}{% else %}/proof/__pharos/keycloak/login{% endif %};
+        proxy_ssl_server_name on;
+        proxy_ssl_name {{ pharos_domain }};
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_ssl_verify_depth 3;
 {% if path.endswith('/callback') %}
         proxy_intercept_errors on;
         error_page 400 = @proof_sign_in_retry;

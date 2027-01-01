@@ -41,3 +41,13 @@
 
 - name: Obtain fresh operator authorization after the issuer restart
   ansible.builtin.include_tasks: qa_audit_operator.yml
+
+- name: Require the response-policy executor after its provider promotion
+  ansible.builtin.assert:
+    that:
+      - qa_audit_server.json.providers | length <= 256
+      - >-
+        qa_audit_server.json.providers.values() | map(attribute='providers') | map('list') | flatten
+        | select('equalto', 'pharos-oidc-response-types') | list | length == 1
+    quiet: true
+  when: qa_provider_expected_guard | default(false) | bool

@@ -1,0 +1,16 @@
+# App writers open the current destination for each append. No copytruncate or runtime restart.
+{% for path in pharos_deploy_app_log_paths %}
+"{{ path }}"
+{% endfor %}
+{
+    daily
+    rotate 28
+    maxage 28
+    ifempty
+    missingok
+    compress
+    dateext
+    nocopytruncate
+    su {{ pharos_deploy_owner }} {{ pharos_deploy_group }}
+    create 0600 {{ pharos_deploy_owner }} {{ pharos_deploy_group }}
+}

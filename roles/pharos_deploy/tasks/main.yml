@@ -27,6 +27,9 @@
   register: pharos_runtime_lease
   when: inventory_hostname == 'web0'
 
+- name: Enforce private app log custody and finite retention before stopping services
+  ansible.builtin.import_tasks: log_policy.yml
+
 - name: Resolve Pharos package source from build output
   set_fact:
     pharos_deploy_package_src: >-

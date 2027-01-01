@@ -4,11 +4,21 @@ services:
     mem_limit: {{ keycloak_postgres_memory_limit | to_json }}
     image: {{ keycloak_postgres_image | to_json }}
     pull_policy: never
-    command: [postgres, -c, password_encryption=scram-sha-256, -c, scram_iterations=600000]
+    command: [postgres, -c, password_encryption=scram-sha-256, -c, scram_iterations=600000,
+              -c, ssl=on, -c, ssl_min_protocol_version=TLSv1.2,
+              -c, ssl_prefer_server_ciphers=on, -c, ssl_cert_file=/etc/postgresql/tls/server.crt,
+              -c, ssl_key_file=/etc/postgresql/tls/server.key, -c, hba_file=/etc/postgresql/tls/pg_hba.conf,
+              -c, ident_file=/etc/postgresql/tls/pg_ident.conf]
     restart: unless-stopped
     env_file: [postgres.env]
     volumes:
       - database:/var/lib/postgresql/data
+      - type: bind
+        source: {{ keycloak_database_tls_directory | to_json }}
+        target: /etc/postgresql/tls
+        read_only: true
+        bind:
+          create_host_path: false
     networks: [database]
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -U keycloak -d keycloak']
@@ -35,6 +45,12 @@ services:
       - "{{ keycloak_bind_address }}:{{ keycloak_https_port }}:8443"
       - "127.0.0.1:9000:9000"
     volumes:
+      - type: bind
+        source: {{ (keycloak_database_tls_directory ~ '/ca.crt') | to_json }}
+        target: /opt/keycloak/conf/dbtls/ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: {{ keycloak_tls_directory | to_json }}
         target: /opt/keycloak/conf/tls

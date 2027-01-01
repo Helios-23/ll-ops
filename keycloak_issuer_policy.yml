@@ -7,7 +7,6 @@
     keycloak_qa_idle_at_maximum: false
     keycloak_qa_idle_approved_minutes: null
     pharos_issuer_origin: https://auth.llight.io
-    pharos_issuer_rsa_key_name: pharos-request-rsa-oaep-256
   tags: keycloak_issuer_policy
   tasks:
     - name: Reject the retired app-to-realm policy mode

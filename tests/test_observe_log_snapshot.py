@@ -13,6 +13,19 @@ from observe_sync import publish_log_batches
 
 
 class ObserveLogsTest(unittest.TestCase):
+    def test_correlation_ids_survive_json_and_text_without_fabricating_or_ambiguously_matching(self):
+        import json
+        stamp = datetime(2026, 12, 6, tzinfo=timezone.utc)
+        for value in ("a" * 32, "b" * 64):
+            for line in (f"event=request_admitted request_id={value}", json.dumps({"trace_id": value, "message": "ready"})):
+                with self.subTest(value=value, line=line):
+                    entry = logs.log_entry("runtime", 1, line, stamp)
+                    self.assertEqual(entry["correlation_id"], value)
+        for line in ("ready", "request_id=" + "x" * 65, "request_id=private/token",
+                     "request_id=first trace_id=second", '{"request_id":42}'):
+            with self.subTest(invalid=line):
+                self.assertNotIn("correlation_id", logs.log_entry("runtime", 1, line, stamp))
+
     def test_nginx_requests_have_a_rolling_minute_and_real_zero(self):
         with tempfile.TemporaryDirectory(prefix="observe-nginx-test-") as folder:
             path = Path(folder).resolve() / "access.log"

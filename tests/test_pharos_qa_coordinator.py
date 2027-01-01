@@ -447,5 +447,46 @@ class RuntimeMigrationTests(unittest.TestCase):
         self.assertNotIn('ignore_errors', tasks[index])
 
 
+class ResponseProviderTests(unittest.TestCase):
+    def test_response_provider_only_release_preserves_the_exact_archive_boundary(self):
+        from zipfile import ZipFile
+        import yaml
+        prefix='io/llight/keycloak/qa/QaPasswordReauthenticationFactory'
+        descriptor='META-INF/services/org.keycloak.services.clientpolicy.executor.ClientPolicyExecutorProviderFactory'
+        registration=(ROOT/'roles/keycloak/provider/resources'/descriptor).read_bytes()
+        registered_class=registration.decode().strip().replace('.','/')+'.class'
+        parent=ROOT/'target/test-runs';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='response-provider-',dir=parent) as temporary:
+            stage=Path(temporary);baseline=stage/'baseline.jar';candidate=stage/'candidate.jar'
+            def archive(path,rows):
+                with ZipFile(path,'w') as output:
+                    for name,body in rows.items():output.writestr(name,body)
+            prior={prefix+'.class':b'prior protocol test input','io/llight/keycloak/qa/QaIssuerRejectionEventFactory.class':b'preserved listener test input'}
+            desired=dict(prior,**{prefix+'.class':b'new protocol test input',descriptor:registration,
+                                 registered_class:b'response factory test input'})
+            archive(baseline,prior);archive(candidate,desired)
+            approved=stage/'roles/keycloak/provider/resources'/descriptor;approved.parent.mkdir(parents=True);approved.write_bytes(registration)
+            config=stage/'group_vars/qa_web/main.yml';config.parent.mkdir(parents=True)
+            config.write_text(yaml.safe_dump({'keycloak_qa_provider_digest':c.digest(candidate)}))
+            receipt=stage/'validation.json';c.write(receipt,dict(scope='issuer-response-policy',status='pass',
+                source_revision='a'*40,baseline_provider=str(baseline),baseline_sha256=c.digest(baseline),provider_sha256=c.digest(candidate)))
+            result=c.keycloak_release(stage,'a'*40,SimpleNamespace(provider=str(candidate),validation=str(receipt)))
+            self.assertTrue(result['keycloak_qa_provider_only'])
+            self.assertEqual(result['keycloak_qa_audit_baseline'],c.digest(baseline))
+            invalid=[dict(desired,**{'io/llight/keycloak/qa/QaIssuerRejectionEventFactory.class':b'changed listener'}),
+                     {name:body for name,body in desired.items() if name!=registered_class},
+                     dict(desired,**{descriptor:b'other.Factory\n'})]
+            for changed in invalid:
+                archive(candidate,changed)
+                with self.assertRaises(ValueError):c.response_provider_delta(stage,baseline,candidate,c.digest(baseline))
+            tasks=(ROOT/'roles/keycloak/tasks/qa_provider.yml').read_text()
+            self.assertNotIn('/events',tasks)
+            self.assertNotIn('method: PUT',tasks)
+            play=yaml.safe_load((ROOT/'keycloak.yml').read_text())[0]
+            self.assertEqual(play['tasks'][0]['when'],'keycloak_qa_provider_only | bool')
+            with self.assertRaisesRegex(ValueError,'baseline'):
+                c.response_provider_delta(stage,baseline,candidate,'0'*64)
+
+
 if __name__ == '__main__':
     unittest.main()

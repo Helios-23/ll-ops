@@ -37,4 +37,14 @@
     or ('standardFlowEnabled' in pharos_access_builtin_client.value and
         pharos_access_qa_client.json[0].standardFlowEnabled !=
         pharos_access_builtin_client.value.standardFlowEnabled)
+    or ('fullScopeAllowed' in pharos_access_builtin_client.value and
+        pharos_access_qa_client.json[0].fullScopeAllowed !=
+        pharos_access_builtin_client.value.fullScopeAllowed)
+    or ('consentRequired' in pharos_access_builtin_client.value and
+        (pharos_access_qa_client.json[0].consentRequired | default(false)) !=
+        pharos_access_builtin_client.value.consentRequired)
   no_log: true
+
+- name: Limit the provisioner to its declared role scope
+  ansible.builtin.include_tasks: qa_provisioner_scopes.yml
+  when: pharos_access_builtin_client.key == 'pharos-provisioner'

@@ -115,6 +115,40 @@
           - keycloak_qa_password_reauth_jar.stat.checksum == keycloak_qa_provider_digest
         fail_msg: Stage the locally validated QA password reauthentication provider before applying this role.
 
+- name: Generate a distinct issuer application credential once
+  ansible.builtin.command:
+    argv: [openssl, rand, -hex, '32']
+  register: keycloak_database_application_secret
+  changed_when: false
+  when: (keycloak_credentials_raw.content | b64decode | from_json).database_application_password is not defined
+  no_log: true
+
+- name: Retain the application credential without changing maintenance credentials
+  ansible.builtin.copy:
+    dest: "{{ keycloak_directory }}/credentials.json"
+    content: "{{ (keycloak_credentials_raw.content | b64decode | from_json) | combine({'database_application_password': keycloak_database_application_secret.stdout | trim}) | to_nice_json }}"
+    owner: root
+    group: root
+    mode: '0600'
+  when: (keycloak_credentials_raw.content | b64decode | from_json).database_application_password is not defined
+  no_log: true
+
+- name: Load the separately retained application credential
+  ansible.builtin.slurp:
+    src: "{{ keycloak_directory }}/credentials.json"
+  register: keycloak_credentials_raw
+  no_log: true
+
+- name: Require a distinct bounded application credential
+  ansible.builtin.assert:
+    that:
+      - (keycloak_credentials_raw.content | b64decode | from_json).database_application_password is match('^[0-9a-f]{64}$')
+      - (keycloak_credentials_raw.content | b64decode | from_json).database_application_password != (keycloak_credentials_raw.content | b64decode | from_json).database_password
+  no_log: true
+
+- name: Prepare the issuer database TLS boundary
+  ansible.builtin.import_tasks: database_tls.yml
+
 - name: Render private service configuration
   ansible.builtin.template:
     src: "{{ item }}.j2"
@@ -145,6 +179,10 @@
   ansible.builtin.command:
     argv: [docker, compose, --project-name, keycloak, --file, "{{ keycloak_directory }}/compose.yml", config, --quiet]
   changed_when: false
+
+- name: Prepare the least-privileged issuer database connection
+  ansible.builtin.import_tasks: database_application.yml
+  when: keycloak_service_state in ['started', 'restarted']
 
 - name: Create the persistent password policy data directory
   ansible.builtin.file:

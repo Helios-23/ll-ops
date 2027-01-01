@@ -26,10 +26,13 @@ ROLE = ROOT / 'roles/keycloak'
 def render_stack(directory, **overrides):
     values = yaml.safe_load((ROLE / 'defaults/main.yml').read_text())
     values.update(keycloak_directory=str(directory), keycloak_tls_directory=str(directory / 'tls'),
+                  keycloak_database_tls_directory=str(directory/'database-tls'),
+                  keycloak_database_ca_directory=str(directory/'database-ca'),
                   keycloak_hostname='https://localhost:18443', keycloak_https_port=18443,
                   keycloak_admin_user='ll-admin',
                   keycloak_credentials={'admin_password': uuid.uuid4().hex,
-                                        'database_password': uuid.uuid4().hex})
+                                        'database_password': uuid.uuid4().hex,
+                                        'database_application_password': uuid.uuid4().hex+uuid.uuid4().hex})
     values.update(overrides)
     environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
     environment.filters['to_json'] = json.dumps
@@ -37,6 +40,61 @@ def render_stack(directory, **overrides):
         (directory / template.name.removesuffix('.j2')).write_text(
             environment.from_string(template.read_text()).render(values))
     return values
+
+
+def prepare_database_tls_inputs(directory, values):
+    """Execute the role's exact certificate commands with disposable local paths."""
+    environment=jinja2.Environment(undefined=jinja2.StrictUndefined)
+    tasks=yaml.safe_load((ROLE/'tasks/database_tls.yml').read_text())
+    def render(value, current=values):
+        return environment.from_string(value).render(current)
+    for task in tasks:
+        copy=task.get('ansible.builtin.copy')
+        if copy:
+            target=Path(render(copy['dest']))
+            if not target.is_relative_to(directory):raise RuntimeError('Database TLS test input escaped its stage')
+            target.parent.mkdir(parents=True,exist_ok=True)
+            if 'content' in copy:target.write_text(render(copy['content']))
+            else:shutil.copyfile(render(copy['src']),target)
+            target.chmod(int(copy['mode'],8))
+        command=task.get('ansible.builtin.command',{})
+        if command.get('argv',[None])[0]!='openssl':continue
+        for item in task.get('loop',[None]):
+            current=dict(values,item=render(item)) if isinstance(item,str) else values
+            argv=[render(value,current) for value in command['argv']]
+            for flag in ('-out','-keyout'):
+                if flag in argv:Path(argv[argv.index(flag)+1]).parent.mkdir(parents=True,exist_ok=True)
+            subprocess.run(argv,check=True,capture_output=True)
+    # Certificate provisioning on macOS keeps host ownership. Stage those bytes as
+    # the pinned image's own PostgreSQL UID inside this disposable container only.
+    compose=yaml.safe_load((directory/'compose.yml').read_text())
+    database=compose['services']['database']
+    for mount in database['volumes']:
+        if isinstance(mount,dict) and mount.get('target')=='/etc/postgresql/tls':
+            mount['target']='/staged-database-tls'
+    script='\n'.join((
+        'mkdir -p /etc/postgresql/tls',
+        'cp /staged-database-tls/server.key /staged-database-tls/server.crt /staged-database-tls/ca.crt /staged-database-tls/pg_hba.conf /staged-database-tls/pg_ident.conf /etc/postgresql/tls/',
+        'chmod 700 /etc/postgresql/tls',
+        'chmod 600 /etc/postgresql/tls/server.key',
+        'chown -R postgres:postgres /etc/postgresql/tls',
+        'exec /usr/local/bin/docker-entrypoint.sh "$@"'))
+    database['entrypoint']=['sh','-ec',script,'database-certificate-stage']
+    (directory/'compose.yml').write_text(yaml.safe_dump(compose,sort_keys=False))
+
+
+def prepare_database_application(command, values, before_reconcile=None):
+    """Apply the exact restricted-role SQL before starting the disposable issuer."""
+    result=subprocess.run([*command,'up','-d','--wait','--wait-timeout','120','--pull','never','database'],
+        capture_output=True,text=True,timeout=150)
+    if result.returncode:raise RuntimeError('The disposable issuer database did not become ready')
+    if before_reconcile is not None:before_reconcile()
+    result=subprocess.run([*command,'exec','-T','--env','PHAROS_KEYCLOAK_APPLICATION_PASSWORD',
+        'database','psql','-X','-U','keycloak','-d','keycloak','-v','ON_ERROR_STOP=1'],
+        input=(ROLE/'files/database_application.sql').read_text(),capture_output=True,text=True,timeout=30,
+        env=dict(os.environ,PHAROS_KEYCLOAK_APPLICATION_PASSWORD=values['keycloak_credentials']['database_application_password']))
+    if result.returncode:raise RuntimeError('The exact issuer application identity SQL failed')
+    return 'CREATE ROLE' in result.stdout or 'ALTER ' in result.stdout
 
 
 class KeycloakRoleTests(unittest.TestCase):
@@ -56,6 +114,81 @@ keycloak_user_events_total{event="logout",error="",realm="qa",} 9.0
         self.assertNotEqual(result['correlation_id'], parse(raw)['correlation_id'])
         with self.assertRaises(ValueError):
             parse(raw.replace('error=""', 'unrelated=""'))
+
+    def test_rsa_profile_bounds_and_retirement_are_scoped(self):
+        import re
+        environment=jinja2.Environment(undefined=jinja2.StrictUndefined)
+        environment.tests['match']=lambda value,pattern: bool(re.match(pattern,value))
+        environment.filters['bool']=bool
+        key_tasks=yaml.safe_load((ROOT/'roles/pharos_access/tasks/qa_issuer_rsa_key.yml').read_text())
+        assertions=next(task['ansible.builtin.assert']['that'] for task in key_tasks if 'ansible.builtin.assert' in task)
+        profile=dict(name='pharos-rsa-signing-3072',provider='rsa-generated',algorithm='RS256')
+        for size,expected in ((3072,True),(3071,False),(4096,True),(4097,False)):
+            current=dict(providerId='rsa-generated',config=dict(algorithm=['RS256'],keySize=[str(size)],active=['true'],enabled=['true']))
+            values=dict(pharos_access_rsa_profile=profile,pharos_access_rsa_existing=[current])
+            with self.subTest(size=size):
+                self.assertEqual(all(environment.compile_expression(expr)(**values) for expr in assertions),expected)
+        values['pharos_access_rsa_existing']=[current,current]
+        self.assertFalse(all(environment.compile_expression(expr)(**values) for expr in assertions))
+        values['pharos_access_rsa_existing']=[]
+        self.assertTrue(all(environment.compile_expression(expr)(**values) for expr in assertions))
+
+        tasks=yaml.safe_load((ROOT/'roles/pharos_access/tasks/qa_issuer_crypto.yml').read_text())
+        retire=next(task for task in tasks if task.get('ansible.builtin.include_tasks')=='qa_issuer_rsa_retire.yml')
+        for provider,size,enabled,expected in (
+            ('rsa-generated',2048,'true',True),('rsa-generated',3072,'true',False),
+            ('rsa-enc-generated',2048,'false',False),('aes-generated',2048,'true',False)):
+            values=dict(pharos_access_issuer_crypto_apply=True,
+                pharos_access_rsa_previous=dict(providerId=provider,config=dict(keySize=[str(size)],enabled=[enabled])))
+            with self.subTest(provider=provider,size=size,enabled=enabled):
+                self.assertEqual(all(environment.compile_expression(expr)(**values) for expr in retire['when']),expected)
+
+    def test_response_guard_registration_preserves_other_installed_entries(self):
+        builder=runpy.run_path(str(ROOT/'bin/build_keycloak_qa_provider.py'))
+        resources=ROLE/'provider/resources'
+        descriptor=builder['RESPONSE_DESCRIPTOR']
+        registration=(resources/descriptor).read_bytes()
+        for previous in (b'',b'other.ExecutorFactory\n',registration):
+            with self.subTest(previous=bool(previous)),tempfile.TemporaryDirectory() as temporary:
+                baseline=Path(temporary)/'baseline.jar';candidate=Path(temporary)/'candidate.jar'
+                entries={builder['PROTOCOL_DESCRIPTOR']:(resources/builder['PROTOCOL_DESCRIPTOR']).read_bytes(),
+                    builder['PROTOCOL_CLASS']+'.class':b'owned prior protocol','audit.class':b'unchanged audit'}
+                if previous:entries[descriptor]=previous
+                with ZipFile(baseline,'w') as archive:
+                    for name,data in entries.items():archive.writestr(name,data)
+                with ZipFile(candidate,'w') as archive:
+                    builder['retain_provider_entries'](archive,baseline,resources,response_guard=True)
+                with ZipFile(candidate) as archive:
+                    self.assertEqual(archive.read('audit.class'),entries['audit.class'])
+                    actual=archive.read(descriptor).splitlines()
+                    self.assertEqual(actual.count(registration.strip()),1)
+                    if previous==b'other.ExecutorFactory\n':self.assertIn(b'other.ExecutorFactory',actual)
+
+    def test_provisioner_scope_reconciliation_preserves_only_its_declared_assignment(self):
+        tasks=yaml.safe_load((ROOT/'roles/pharos_access/tasks/qa_provisioner_scopes.yml').read_text())
+        remove=next(task for task in tasks if task.get('ansible.builtin.uri',{}).get('method')=='DELETE')
+        assign=next(task for task in tasks if task.get('ansible.builtin.uri',{}).get('method')=='PUT')
+        environment=jinja2.Environment(undefined=jinja2.StrictUndefined)
+        role=dict(id=str(uuid.uuid4()),name='roles')
+        profile=dict(id=str(uuid.uuid4()),name='profile')
+        client=str(uuid.uuid4())
+        for defaults,optional,expected in (([role],[],[]),([role,profile],[role],['DELETE','DELETE']),([],[],['PUT'])):
+            with self.subTest(defaults=[row['name'] for row in defaults],optional=[row['name'] for row in optional]):
+                results=[dict(item='default-client-scopes',json=defaults),dict(item='optional-client-scopes',json=optional)]
+                values=dict(pharos_access_qa_client=dict(json=[dict(id=client)]),
+                    pharos_access_provisioner_role_scope=[role],pharos_access_provisioner_scopes=dict(results=results))
+                actions=[]
+                for result in results:
+                    for scope in result['json']:
+                        current=dict(values,item=(result,scope))
+                        if environment.compile_expression(remove['when'])(**current):
+                            actions.append(('DELETE',environment.from_string(remove['ansible.builtin.uri']['url']).render(current)))
+                if environment.compile_expression(assign['when'])(**values):
+                    actions.append(('PUT',environment.from_string(assign['ansible.builtin.uri']['url']).render(values)))
+                self.assertEqual([method for method,_ in actions],expected)
+                for _,url in actions:
+                    self.assertTrue(url.startswith('https://auth.llight.io/admin/realms/pharos-access-qa/clients/'+client+'/'))
+                self.assertNotIn(('DELETE','https://auth.llight.io/admin/realms/pharos-access-qa/clients/'+client+'/default-client-scopes/'+role['id']),actions)
 
     def test_hosted_issuer_policy_does_not_require_development_realm(self):
         play, = yaml.safe_load((ROOT / 'keycloak_issuer_policy.yml').read_text())
@@ -182,7 +315,10 @@ keycloak_user_events_total{event="logout",error="",realm="qa",} 9.0
             stack = yaml.safe_load((directory / 'compose.yml').read_text())
             database = stack['services']['database']
             self.assertEqual(database['command'], ['postgres', '-c', 'password_encryption=scram-sha-256',
-                                                    '-c', 'scram_iterations=600000'])
+                '-c', 'scram_iterations=600000', '-c', 'ssl=on', '-c', 'ssl_min_protocol_version=TLSv1.2',
+                '-c', 'ssl_prefer_server_ciphers=on', '-c', 'ssl_cert_file=/etc/postgresql/tls/server.crt',
+                '-c', 'ssl_key_file=/etc/postgresql/tls/server.key', '-c', 'hba_file=/etc/postgresql/tls/pg_hba.conf',
+                '-c', 'ident_file=/etc/postgresql/tls/pg_ident.conf'])
             server = stack['services']['keycloak']
             self.assertEqual(database['mem_limit'], '512m')
             self.assertEqual(server['mem_limit'], '1536m')
@@ -198,8 +334,9 @@ keycloak_user_events_total{event="logout",error="",realm="qa",} 9.0
                 self.assertRegex(service['image'], r'^(?:.+@)?sha256:[a-f0-9]{64}$')
             self.assertEqual(server['depends_on']['database']['condition'], 'service_healthy')
             self.assertIn('KC_BOOTSTRAP_ADMIN_USERNAME=ll-admin', (directory / 'keycloak.env').read_text())
-            self.assertIn('KC_DB_URL=jdbc:postgresql://database:5432/keycloak?scramMaxIterations=600000',
-                          (directory / 'keycloak.env').read_text())
+            environment=(directory/'keycloak.env').read_text()
+            self.assertTrue('KC_DB_USERNAME=keycloak_app' in environment)
+            self.assertTrue('sslmode=verify-full' in environment and 'scramMaxIterations=600000' in environment)
             self.assertNotIn(values['keycloak_credentials']['admin_password'],
                              (directory / 'postgres.env').read_text())
             unit = (directory / 'keycloak.service').read_text()
@@ -260,6 +397,7 @@ keycloak_user_events_total{event="logout",error="",realm="qa",} 9.0
                 mounted.chmod(0o444)
             values = render_stack(directory, keycloak_qa_provider_digest=(
                 sha256(archive.read_bytes()).hexdigest() if provider else ''))
+            prepare_database_tls_inputs(directory,values)
             tls = directory / 'tls'
             tls.mkdir()
             subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
@@ -289,6 +427,7 @@ keycloak_user_events_total{event="logout",error="",realm="qa",} 9.0
                     'password': values['keycloak_credentials']['admin_password']}).encode())['access_token']
 
             try:
+                prepare_database_application(command, values)
                 subprocess.run(command + ['up', '-d', '--wait', '--wait-timeout', '240', '--pull', 'never'], check=True)
                 for _ in range(2):
                     discovery = request('/realms/master/.well-known/openid-configuration')

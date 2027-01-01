@@ -1,0 +1,213 @@
+- name: Require distinct absolute issuer database certificate custody
+  ansible.builtin.assert:
+    that:
+      - keycloak_database_ca_directory is match('^/[A-Za-z0-9_./-]+$')
+      - keycloak_database_tls_directory is match('^/[A-Za-z0-9_./-]+$')
+      - "'//' not in keycloak_database_ca_directory and '//' not in keycloak_database_tls_directory"
+      - "'/./' not in keycloak_database_ca_directory ~ '/' and '/./' not in keycloak_database_tls_directory ~ '/'"
+      - keycloak_database_ca_directory == keycloak_directory ~ "/database-ca"
+      - keycloak_database_tls_directory == keycloak_directory ~ "/database-tls"
+      - keycloak_database_ca_directory != keycloak_database_tls_directory
+      - not keycloak_database_ca_directory.startswith(keycloak_database_tls_directory ~ '/')
+      - not keycloak_database_tls_directory.startswith(keycloak_database_ca_directory ~ '/')
+      - "'/../' not in keycloak_database_ca_directory ~ '/'"
+      - "'/../' not in keycloak_database_tls_directory ~ '/'"
+
+- name: Inspect the PostgreSQL account in the exact locally available database image
+  ansible.builtin.command:
+    argv: [docker, run, --rm, --pull=never, --network=none, "{{ keycloak_postgres_image }}", id, "{{ item }}", postgres]
+  loop: [-u, -g]
+  register: keycloak_database_owner
+  changed_when: false
+
+- name: Require an unprivileged bounded database identity
+  ansible.builtin.assert:
+    that:
+      - item.stdout is match('^[1-9][0-9]{0,4}$')
+      - item.stdout | int <= 65535
+  loop: "{{ keycloak_database_owner.results }}"
+
+- name: Bind certificate custody to the actual pinned database image
+  ansible.builtin.set_fact:
+    keycloak_database_uid: "{{ keycloak_database_owner.results[0].stdout | int }}"
+    keycloak_database_gid: "{{ keycloak_database_owner.results[1].stdout | int }}"
+
+- name: Create private CA and server certificate directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group | default(item.owner) }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ keycloak_database_ca_directory }}", owner: '0', mode: '0700'}
+    - {path: "{{ keycloak_database_tls_directory }}", owner: "{{ keycloak_database_uid }}", group: "{{ keycloak_database_gid }}", mode: '0750'}
+
+- name: Inspect retained issuer database certificate pairs
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - "{{ keycloak_database_ca_directory }}/ca.key"
+    - "{{ keycloak_database_ca_directory }}/ca.crt"
+    - "{{ keycloak_database_tls_directory }}/server.key"
+    - "{{ keycloak_database_tls_directory }}/server.crt"
+  register: keycloak_database_tls_files
+  no_log: true
+
+- name: Preserve complete retained CA and server identities
+  ansible.builtin.assert:
+    that:
+      - keycloak_database_tls_files.results[0].stat.exists == keycloak_database_tls_files.results[1].stat.exists
+      - keycloak_database_tls_files.results[2].stat.exists == keycloak_database_tls_files.results[3].stat.exists
+      - not keycloak_database_tls_files.results[2].stat.exists or keycloak_database_tls_files.results[0].stat.exists
+      - keycloak_database_tls_files.results | selectattr('stat.exists') | selectattr('stat.islnk') | list | length == 0
+      - keycloak_database_tls_files.results | selectattr('stat.exists') | rejectattr('stat.isreg') | list | length == 0
+    fail_msg: Restore the retained issuer database certificate pair instead of replacing its identity.
+  no_log: true
+
+- name: Create the dedicated issuer database CA once
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - req
+      - -x509
+      - -newkey
+      - ec
+      - -pkeyopt
+      - ec_paramgen_curve:P-256
+      - -nodes
+      - -sha256
+      - -days
+      - '3650'
+      - -subj
+      - /CN=Pharos Issuer Database CA
+      - -addext
+      - basicConstraints=critical,CA:TRUE
+      - -addext
+      - keyUsage=critical,keyCertSign,cRLSign
+      - -keyout
+      - "{{ keycloak_database_ca_directory }}/ca.key"
+      - -out
+      - "{{ keycloak_database_ca_directory }}/ca.crt"
+    creates: "{{ keycloak_database_ca_directory }}/ca.crt"
+  no_log: true
+
+- name: Prepare the database server certificate request
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - req
+      - -new
+      - -newkey
+      - ec
+      - -pkeyopt
+      - ec_paramgen_curve:P-256
+      - -nodes
+      - -sha256
+      - -subj
+      - /CN=database
+      - -keyout
+      - "{{ keycloak_database_tls_directory }}/server.key"
+      - -out
+      - "{{ keycloak_database_ca_directory }}/server.csr"
+    creates: "{{ keycloak_database_tls_directory }}/server.crt"
+  when: not keycloak_database_tls_files.results[2].stat.exists
+  no_log: true
+
+- name: Define only the database server certificate purpose and name
+  ansible.builtin.copy:
+    dest: "{{ keycloak_database_ca_directory }}/server.ext"
+    content: |
+      basicConstraints=critical,CA:FALSE
+      keyUsage=critical,digitalSignature
+      extendedKeyUsage=serverAuth
+      subjectAltName=DNS:database
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: Sign the dedicated database server identity once
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -req
+      - -in
+      - "{{ keycloak_database_ca_directory }}/server.csr"
+      - -CA
+      - "{{ keycloak_database_ca_directory }}/ca.crt"
+      - -CAkey
+      - "{{ keycloak_database_ca_directory }}/ca.key"
+      - -CAcreateserial
+      - -days
+      - '825'
+      - -sha256
+      - -extfile
+      - "{{ keycloak_database_ca_directory }}/server.ext"
+      - -out
+      - "{{ keycloak_database_tls_directory }}/server.crt"
+    creates: "{{ keycloak_database_tls_directory }}/server.crt"
+  no_log: true
+
+- name: Protect database private keys and publish only CA trust
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.group | default(item.owner) }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ keycloak_database_ca_directory }}/ca.key", owner: '0', mode: '0600'}
+    - {path: "{{ keycloak_database_ca_directory }}/ca.crt", owner: '0', mode: '0644'}
+    - {path: "{{ keycloak_database_tls_directory }}/server.key", owner: "{{ keycloak_database_uid }}", group: "{{ keycloak_database_gid }}", mode: '0600'}
+    - {path: "{{ keycloak_database_tls_directory }}/server.crt", owner: "{{ keycloak_database_uid }}", group: "{{ keycloak_database_gid }}", mode: '0644'}
+
+- name: Copy only the public CA into the mounted trust directory
+  ansible.builtin.copy:
+    remote_src: true
+    src: "{{ keycloak_database_ca_directory }}/ca.crt"
+    dest: "{{ keycloak_database_tls_directory }}/ca.crt"
+    owner: "{{ keycloak_database_uid }}"
+    group: "{{ keycloak_database_gid }}"
+    mode: '0644'
+  notify: Restart Keycloak service
+
+- name: Require the retained issuer database certificate to match its trust root and DNS name
+  ansible.builtin.command:
+    argv: [openssl, verify, -CAfile, "{{ keycloak_database_ca_directory }}/ca.crt", -verify_hostname, database, "{{ keycloak_database_tls_directory }}/server.crt"]
+  changed_when: false
+  no_log: true
+
+- name: Refuse near-expiry issuer database certificates before changing service transport
+  ansible.builtin.command:
+    argv: [openssl, x509, -checkend, '2592000', -noout, -in, "{{ item }}"]
+  loop:
+    - "{{ keycloak_database_ca_directory }}/ca.crt"
+    - "{{ keycloak_database_tls_directory }}/server.crt"
+  changed_when: false
+  no_log: true
+
+- name: Reject plaintext database TCP connections without a fallback rule
+  ansible.builtin.copy:
+    dest: "{{ keycloak_database_tls_directory }}/pg_hba.conf"
+    content: |
+      local all keycloak peer map=issuer_maintenance
+      local all all reject
+      hostnossl all all all reject
+      hostssl keycloak keycloak_app all scram-sha-256
+      hostssl all all all reject
+    owner: "{{ keycloak_database_uid }}"
+    group: "{{ keycloak_database_gid }}"
+    mode: '0640'
+  notify: Restart Keycloak service
+
+- name: Bind retained database maintenance to container operating-system identities
+  ansible.builtin.copy:
+    dest: "{{ keycloak_database_tls_directory }}/pg_ident.conf"
+    content: |
+      issuer_maintenance postgres keycloak
+      issuer_maintenance root keycloak
+    owner: "{{ keycloak_database_uid }}"
+    group: "{{ keycloak_database_gid }}"
+    mode: '0640'
+  notify: Restart Keycloak service

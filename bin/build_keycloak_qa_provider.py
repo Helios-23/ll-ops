@@ -19,9 +19,10 @@ PROTOCOL_DESCRIPTOR = 'META-INF/services/org.keycloak.protocol.LoginProtocolFact
 PROTOCOL_CLASS = 'io/llight/keycloak/qa/QaPasswordReauthenticationFactory'
 AUDIT_CLASS = 'io/llight/keycloak/qa/QaIssuerRejectionEventFactory'
 AUDIT_DESCRIPTOR = 'META-INF/services/org.keycloak.events.EventListenerProviderFactory'
+RESPONSE_DESCRIPTOR = 'META-INF/services/org.keycloak.services.clientpolicy.executor.ClientPolicyExecutorProviderFactory'
 
 
-def retain_provider_entries(archive, baseline, resources, *, audit_listener=False):
+def retain_provider_entries(archive, baseline, resources, *, audit_listener=False, response_guard=False):
     """Replace only the selected factory and preserve the remaining installed entries."""
     owned = AUDIT_CLASS if audit_listener else PROTOCOL_CLASS
     descriptor = AUDIT_DESCRIPTOR if audit_listener else PROTOCOL_DESCRIPTOR
@@ -33,11 +34,19 @@ def retain_provider_entries(archive, baseline, resources, *, audit_listener=Fals
         if len(set(names)) != len(names) or owned + '.class' not in names:
             raise ValueError('The installed provider archive has an invalid factory inventory.')
         for name in sorted(names):
+            if response_guard and name == RESPONSE_DESCRIPTOR:
+                continue
             if not (name == owned + '.class' or (name.startswith(owned + '$') and name.endswith('.class'))):
                 archive.writestr(ZipInfo(name), existing.read(name))
+        if response_guard:
+            current = existing.read(RESPONSE_DESCRIPTOR) if RESPONSE_DESCRIPTOR in names else b''
+            required = (resources / RESPONSE_DESCRIPTOR).read_bytes().strip()
+            if required not in current.splitlines():
+                current = current + (b'\n' if current and not current.endswith(b'\n') else b'') + required + b'\n'
+            archive.writestr(ZipInfo(RESPONSE_DESCRIPTOR), current)
 
 
-def build(lib, javac, output, *, development=False, baseline=None, baseline_digest=None, audit_listener=False):
+def build(lib, javac, output, *, development=False, baseline=None, baseline_digest=None, audit_listener=False, response_guard=False):
     """Compile against Keycloak's packaged libraries and write a deterministic provider JAR."""
     main = lib / 'lib/main'
     if sha256((main / SERVICES).read_bytes()).hexdigest() != SERVICES_SHA256:
@@ -46,6 +55,8 @@ def build(lib, javac, output, *, development=False, baseline=None, baseline_dige
         raise ValueError('Provide both the installed provider archive and its verified deployment digest.')
     if audit_listener and (baseline is None or development):
         raise ValueError('An audit listener rebuild requires the retained QA provider.')
+    if response_guard and (baseline is None or development or audit_listener):
+        raise ValueError('The response guard requires the retained QA protocol provider.')
     if baseline is not None and sha256(baseline.read_bytes()).hexdigest() != baseline_digest:
         raise ValueError('The installed provider archive does not match its verified deployment digest.')
     sources = sorted((PROVIDER / 'src').rglob('*.java'))
@@ -74,7 +85,7 @@ def build(lib, javac, output, *, development=False, baseline=None, baseline_dige
                 for path in sorted(path for path in resources.rglob('*') if path.is_file()):
                     archive.writestr(ZipInfo(path.relative_to(resources).as_posix()), path.read_bytes())
             else:
-                retain_provider_entries(archive, baseline, resources, audit_listener=audit_listener)
+                retain_provider_entries(archive, baseline, resources, audit_listener=audit_listener, response_guard=response_guard)
             for path in sorted(classes.rglob('*.class')):
                 archive.writestr(ZipInfo(path.relative_to(classes).as_posix()), path.read_bytes())
         digest = sha256(archive_path.read_bytes()).hexdigest()
@@ -90,7 +101,9 @@ if __name__ == '__main__':
     parser.add_argument('--baseline-provider', type=Path, help='Retained archive matching the running issuer')
     parser.add_argument('--baseline-digest', help='Verified SHA-256 from the running issuer')
     parser.add_argument('--audit-listener', action='store_true', help='Replace only the installed QA issuer event listener')
+    parser.add_argument('--response-guard', action='store_true', help='Register the response-type policy while preserving the installed audit components')
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     print(build(args.lib.resolve(), args.javac, args.output.resolve(), development=args.development,
-                baseline=args.baseline_provider, baseline_digest=args.baseline_digest, audit_listener=args.audit_listener))
+                baseline=args.baseline_provider, baseline_digest=args.baseline_digest, audit_listener=args.audit_listener,
+                response_guard=args.response_guard))
