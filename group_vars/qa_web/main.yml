@@ -24,4 +24,7 @@ keycloak_realm_branding:
   email_theme: pharos-proof
   sender_name: Pharos Proof Reviewer access
 pharos_auth_gateway_enabled: true
+pharos_application_operator_config_directories:
+  - /etc/pharos
+  - /var/lib/pharos/qa-cutover-122027ae/operator
 pharos_app_deploy_proof_login_theme: pharos

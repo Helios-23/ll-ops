@@ -15,7 +15,8 @@ class ApplicationHostTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='application-hosts-', dir=ROOT / 'dist') as temporary:
             root = Path(temporary)
             config = root / 'runtime.conf'
-            app = root / 'ucal.conf'
+            (root / 'operator').mkdir()
+            app = root / 'operator/ucal.conf'
             app.write_text('base_url=https://old.example.test\nretained=value\n')
             config.write_text(f'app_runtime_conf.ucal={app}\nretained=value\n')
             hosts = json.loads((ROOT / 'group_vars/qa_web/application_hosts.json').read_text())
@@ -33,6 +34,12 @@ class ApplicationHostTests(unittest.TestCase):
                     '-i', 'localhost,', '-c', 'local', str(play)], cwd=root, capture_output=True, text=True,
                     env=dict(os.environ, ANSIBLE_CONFIG=str(ansible), ANSIBLE_NOCOLOR='1'))
 
+            refused = apply()
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertNotIn('application_hosts=', config.read_text())
+            declaration=json.loads(play.read_text())
+            declaration[0]['vars']['pharos_application_operator_config_directories']=[str(root),str(app.parent)]
+            play.write_text(json.dumps(declaration))
             first = apply()
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
             expected = {key: value['name'] for key, value in hosts['pharos_application_hosts'].items()}

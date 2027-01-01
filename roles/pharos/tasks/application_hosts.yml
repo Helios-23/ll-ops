@@ -22,7 +22,7 @@
 - name: Require existing private host configuration within the operator configuration directory
   ansible.builtin.assert:
     that:
-      - item.startswith((pharos_native_runtime_conf | dirname) ~ '/')
+      - (item | dirname) in (pharos_application_operator_config_directories | default([pharos_native_runtime_conf | dirname]))
       - "'/../' not in item ~ '/'"
       - "'/./' not in item ~ '/'"
       - "'//' not in item"

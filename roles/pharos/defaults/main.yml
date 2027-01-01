@@ -32,4 +32,6 @@ pharos_auth_gateway_realm: pharos-access-qa
 pharos_auth_gateway_prefix: /proof/identity
 
 pharos_native_runtime_conf: /etc/pharos/pharos.conf
+pharos_application_operator_config_directories:
+  - "{{ pharos_native_runtime_conf | dirname }}"
 pharos_native_tls_directory: /etc/pharos/listener-tls
