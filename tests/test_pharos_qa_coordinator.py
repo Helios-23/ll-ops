@@ -305,7 +305,7 @@ class CoordinatorTests(unittest.TestCase):
     def test_runtime_handoff_requires_exact_deployed_regular_files(self):
         paths = ('data/framework/auth/idle-session.js', 'scripts/build_native.sh',
                  'scripts/check.sh', 'vendor/oxiwhisper/src/attention.rs',
-                 'vendor/oxiwhisper/src/decoder/sdpa.rs')
+                 'vendor/oxiwhisper/src/decoder/sdpa.rs','scripts/ops/retain_proof_history.py')
         for name in (*paths, 'scripts/other.sh'):
             path = self.repo / name
             path.parent.mkdir(parents=True, exist_ok=True)

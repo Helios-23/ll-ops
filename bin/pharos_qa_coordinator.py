@@ -933,6 +933,7 @@ def retained_runtime_input(source, runtime_revision, revision, name):
         'data/framework/auth/idle-session.js',
         'scripts/build_native.sh',
         'scripts/check.sh',
+        'scripts/ops/retain_proof_history.py',
         'vendor/oxiwhisper/src/attention.rs',
         'vendor/oxiwhisper/src/decoder/sdpa.rs',
         'Cargo.toml', 'Cargo.lock',

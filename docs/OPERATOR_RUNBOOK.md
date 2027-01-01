@@ -662,6 +662,8 @@ For Python collector changes and their browser assessment helpers under `tests/c
 
 A collector follow-up can retain the deployed runtime source for the embedded idle-session asset, the two Oxiwhisper attention modules, and the build and check entrypoints. The coordinator compares each regular file against the latest verified runtime revision and records matching paths in `coordinated_runtime`. A changed or missing input blocks the handoff.
 
+The same exact-source check covers `scripts/ops/retain_proof_history.py` after its owning runtime revision has been deployed. Collector delivery does not execute that recovery helper or change project history; a newer or missing helper still requires its owning deployment lane.
+
 Set `pharos_app_deploy_idle_timeout_minutes=30` on a coordinated Proof app deployment to write `idle_timeout=30` into its staged `app.conf`, including when operator configuration is preserved. The option accepts whole minutes from 1 through 60 and is limited to `proof_spa`; it leaves other operator settings intact. The runtime must support this app configuration key. Browser sessions retain their original one-hour overall limit, and expired sessions cannot be revived by activity.
 
 The collector source-review surface includes `scripts/setup_observe.py` so the Python process-boundary collector can bind its reviewed installer source. This does not install Observe, invoke the setup helper, or permit other operational scripts through the collector lane. Proof JavaScript changes still require a validated app deployment before a collector follow-up can retain their exact source bytes.
