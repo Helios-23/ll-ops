@@ -7,17 +7,16 @@
   ansible.builtin.assert:
     that:
       - >-
-        ('pharos-rsa-signing-3072' == pharos_access_rsa_profile.name and
+        ('pharos-rsa-signing-4096' == pharos_access_rsa_profile.name and
          pharos_access_rsa_profile.provider == 'rsa-generated' and pharos_access_rsa_profile.algorithm == 'RS256') or
-        ('pharos-rsa-encryption-3072' == pharos_access_rsa_profile.name and
+        ('pharos-rsa-encryption-4096' == pharos_access_rsa_profile.name and
          pharos_access_rsa_profile.provider == 'rsa-enc-generated' and pharos_access_rsa_profile.algorithm == 'RSA-OAEP-256')
       - pharos_access_rsa_existing | length <= 1
       - >-
         pharos_access_rsa_existing | length == 0 or
         (pharos_access_rsa_existing[0].providerId == pharos_access_rsa_profile.provider and
          pharos_access_rsa_existing[0].config.algorithm == [pharos_access_rsa_profile.algorithm] and
-         (pharos_access_rsa_existing[0].config.keySize[0] | int) >= 3072 and
-         (pharos_access_rsa_existing[0].config.keySize[0] | int) <= 4096 and
+         (pharos_access_rsa_existing[0].config.keySize[0] | int) == 4096 and
          pharos_access_rsa_existing[0].config.active == ['true'] and
          pharos_access_rsa_existing[0].config.enabled == ['true'])
   no_log: true
@@ -37,7 +36,7 @@
       config:
         priority: ['200']
         algorithm: ["{{ pharos_access_rsa_profile.algorithm }}"]
-        keySize: ['3072']
+        keySize: ['4096']
         active: ['true']
         enabled: ['true']
     status_code: 201

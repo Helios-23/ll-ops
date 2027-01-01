@@ -52,9 +52,9 @@ pharos_access_runtime_conf: /etc/pharos-access/runtime.conf
 pharos_access_database_env_file: ""
 
 pharos_access_rsa_profiles:
-  - name: pharos-rsa-signing-3072
+  - name: pharos-rsa-signing-4096
     provider: rsa-generated
     algorithm: RS256
-  - name: pharos-rsa-encryption-3072
+  - name: pharos-rsa-encryption-4096
     provider: rsa-enc-generated
     algorithm: RSA-OAEP-256

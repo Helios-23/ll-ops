@@ -1,0 +1,144 @@
+- name: Restrict signing-key configuration to the existing QA issuer
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'web0'
+      - groups['qa_web'] == ['web0']
+      - keycloak_hostname == 'https://auth.llight.io'
+
+- name: Reuse the existing issuer operator authentication
+  ansible.builtin.include_role:
+    name: pharos_app_deploy
+    tasks_from: proof_iam_auth.yml
+
+- name: Read the existing QA realm identity
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/admin/realms/pharos-access-qa"
+    headers:
+      Authorization: "Bearer {{ proof_iam_admin.json.access_token }}"
+    follow_redirects: none
+  register: qa_signing_realm
+  no_log: true
+
+- name: Read only the QA key-provider configuration
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/admin/realms/pharos-access-qa/components?type=org.keycloak.keys.KeyProvider"
+    headers:
+      Authorization: "Bearer {{ proof_iam_admin.json.access_token }}"
+    follow_redirects: none
+  register: qa_signing_components
+  no_log: true
+
+- name: Require the exact realm and bounded key-provider inventory
+  ansible.builtin.assert:
+    that:
+      - qa_signing_realm.json.realm == 'pharos-access-qa'
+      - qa_signing_realm.json.id | length > 0
+      - qa_signing_components.json | length < 128
+
+- name: Bind the reused signing-key implementation and public inventory
+  ansible.builtin.set_fact:
+    pharos_access_admin: "{{ proof_iam_admin }}"
+    pharos_access_crypto_realm: "{{ qa_signing_realm }}"
+    pharos_access_crypto_keys: "{{ qa_signing_components }}"
+    pharos_issuer_origin: "{{ keycloak_hostname }}"
+    pharos_issuer_realm: pharos-access-qa
+    pharos_access_rsa_profile:
+      name: pharos-rsa-signing-4096
+      provider: rsa-generated
+      algorithm: RS256
+    qa_signing_inventory: []
+  no_log: true
+
+- name: Collect only provider identity and public policy fields for plan binding
+  ansible.builtin.set_fact:
+    qa_signing_inventory: >-
+      {{ qa_signing_inventory + [{'id':item.id,'name':item.name,'provider':item.providerId,
+          'algorithm':item.config.algorithm | default(['RS256']),
+          'size':item.config.keySize | default(['2048']),
+          'active':item.config.active | default(['true']),
+          'enabled':item.config.enabled | default(['true']),
+          'priority':item.config.priority | default(['0'])}] }}
+  loop: "{{ qa_signing_components.json | sort(attribute='id') }}"
+  no_log: true
+
+- name: Require the owned signing profile to outrank existing active RS256 providers
+  ansible.builtin.assert:
+    that:
+      - item.priority[0] | int < 200
+  loop: "{{ qa_signing_inventory | rejectattr('name','equalto','pharos-rsa-signing-4096') | selectattr('provider','equalto','rsa-generated') | selectattr('algorithm','equalto',['RS256']) | selectattr('active','equalto',['true']) | selectattr('enabled','equalto',['true']) | list }}"
+  no_log: true
+
+- name: Reuse the exact owned key-profile guard without writing during plan
+  ansible.builtin.include_role:
+    name: pharos_access
+    tasks_from: qa_issuer_rsa_key.yml
+  vars:
+    pharos_access_issuer_crypto_apply: false
+
+- name: Bind the signing plan to the observed realm and provider policy
+  ansible.builtin.set_fact:
+    qa_signing_plan_sha256: "{{ [qa_signing_realm.json.id,qa_signing_inventory,pharos_access_rsa_profile,4096,200] | to_json(sort_keys=true) | hash('sha256') }}"
+  no_log: true
+
+- name: Require the existing owned profile to retain the declared priority
+  ansible.builtin.assert:
+    that:
+      - pharos_access_rsa_existing | length == 0 or (pharos_access_rsa_existing[0].config.priority[0] | int) == 200
+  no_log: true
+
+- name: Report the bounded RSA 4096 signing plan
+  ansible.builtin.debug:
+    msg:
+      realm: pharos-access-qa
+      algorithm: RS256
+      key_bits: 4096
+      profile: pharos-rsa-signing-4096
+      create_required: "{{ pharos_access_rsa_existing | length == 0 }}"
+      plan_sha256: "{{ qa_signing_plan_sha256 }}"
+
+- name: Apply only the unchanged, coordinator-authorized signing plan
+  when: keycloak_qa_audit_apply | default(false) | bool and not ansible_check_mode
+  block:
+    - name: Require the exact coordinator lease
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/bin/pharos_qa_coordinator.py", guard, --kind, keycloak, --artifact, "{{ keycloak_qa_audit_artifact }}"]
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      register: qa_signing_lease
+    - name: Refuse a changed issuer or signing policy
+      ansible.builtin.assert:
+        that:
+          - (qa_signing_lease.stdout | from_json).plan_sha256 == qa_signing_plan_sha256
+    - name: Reuse the owned RSA 4096 profile writer
+      ansible.builtin.include_role:
+        name: pharos_access
+        tasks_from: qa_issuer_rsa_key.yml
+      vars:
+        pharos_access_issuer_crypto_apply: true
+    - name: Read the active issuer signing-key identity
+      ansible.builtin.uri:
+        url: "{{ keycloak_hostname }}/admin/realms/pharos-access-qa/keys"
+        headers:
+          Authorization: "Bearer {{ proof_iam_admin.json.access_token }}"
+        follow_redirects: none
+      register: qa_signing_active
+      no_log: true
+    - name: Read the actual published signing key
+      ansible.builtin.uri:
+        url: "{{ keycloak_hostname }}/realms/pharos-access-qa/protocol/openid-connect/certs"
+        follow_redirects: none
+      register: qa_signing_public
+      no_log: true
+    - name: Require the active RS256 key to have the selected public RSA 4096 representation
+      ansible.builtin.assert:
+        that:
+          - published | length == 1
+          - published[0].kty == 'RSA'
+          - published[0].alg == 'RS256'
+          - published[0].use == 'sig'
+          - published[0].n is match('^[g-z0-9_-][A-Za-z0-9_-]{682}$')
+          - published[0].e == 'AQAB'
+      vars:
+        published: "{{ qa_signing_public.json['keys'] | selectattr('kid','equalto',qa_signing_active.json.active.RS256) | list }}"
+      no_log: true

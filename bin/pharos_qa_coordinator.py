@@ -395,7 +395,10 @@ def deploy_keycloak(args, state):
         if git(ops, 'branch', '--show-current') != 'main' or current(ops) != revision:
             raise ValueError('Keycloak audit requires the clean, pushed ops main revision.')
         command = ['ansible-playbook', 'keycloak.yml', '-l', 'web0', '-t', 'keycloak', '--extra-vars']
-        variables = {'keycloak_qa_audit_only': True}
+        signing_only=getattr(args,'rsa4096_signing',False)
+        if signing_only and (getattr(args,'provider',None) or getattr(args,'validation',None)):
+            raise ValueError('The signing-key prerequisite must be separate from provider or audit changes.')
+        variables = {'keycloak_qa_audit_only': not signing_only,'keycloak_qa_signing_only':signing_only}
         if getattr(args, 'provider', None):
             variables.update(keycloak_release(ops, revision, args))
         elif getattr(args, 'validation', None):
@@ -425,10 +428,11 @@ def deploy_keycloak(args, state):
         try:
             subprocess.run(command + ['@' + str(artifact)], cwd=ops, env=environment, check=True)
             result = dict(batch=batch, revision=revision, plan_sha256=args.apply, status='verified')
+            if signing_only:result.update(scope='issuer-signing-key',rsa_bits=4096)
             if 'keycloak_qa_audit_candidate' in variables:
                 result.update(provider_sha256=variables['keycloak_qa_audit_candidate'],
                               previous_sha256=variables['keycloak_qa_audit_baseline'])
-            write(state / 'deployed-keycloak.json', result)
+            write(state / ('deployed-keycloak-signing.json' if signing_only else 'deployed-keycloak.json'), result)
             return result
         finally:
             (state / 'active.json').unlink(missing_ok=True)
@@ -960,6 +964,7 @@ def main():
     sub.add_argument('--apply', metavar='PLAN_SHA256', help='Apply a reviewed audit plan. Default is plan only.')
     sub.add_argument('--provider', type=Path, help='Locally validated QA issuer listener archive.')
     sub.add_argument('--validation', type=Path, help='Source-bound local provider smoke receipt.')
+    sub.add_argument('--rsa4096-signing',action='store_true',help='Plan or create only the RSA 4096 QA signing-key prerequisite.')
     sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
     sub.add_argument('--owner-no-validation-reason', help='Use only for an explicit owner instruction to deploy this web0 QA batch without tests or validation; the report must say not-run.')
     sub=commands.add_parser('recover-runtime',help='Restore an exact retained successful runtime after an outage.')

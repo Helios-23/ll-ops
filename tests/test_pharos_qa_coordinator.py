@@ -21,6 +21,20 @@ spec.loader.exec_module(gate)
 
 
 class CoordinatorTests(unittest.TestCase):
+    def test_signing_key_plan_cannot_select_audit_or_provider_replacement(self):
+        revision='a'*40
+        args=SimpleNamespace(apply=None,provider=None,validation=None,rsa4096_signing=True)
+        with patch.object(c,'clean'),patch.object(c,'current',return_value=revision),\
+             patch.object(c,'git',side_effect=lambda root,*args: 'main' if args==('branch','--show-current') else revision),\
+             patch.object(c.subprocess,'run') as execute:
+            c.deploy_keycloak(args,self.state)
+            variables=json.loads(execute.call_args.args[0][-1])
+            self.assertTrue(variables['keycloak_qa_signing_only'])
+            self.assertFalse(variables['keycloak_qa_audit_only'])
+            execute.reset_mock();args.provider=self.root/'unselected.jar'
+            with self.assertRaises(ValueError):c.deploy_keycloak(args,self.state)
+            execute.assert_not_called()
+
     def test_retained_recovery_requires_matching_success_and_exact_package_bytes(self):
         batch='a'*24;folder=self.state/batch;folder.mkdir(parents=True)
         artifact=folder/'retained.deb';artifact.write_bytes(b'previously validated package')

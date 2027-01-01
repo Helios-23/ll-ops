@@ -195,3 +195,5 @@ Every web0 runtime promotion requires a migration preflight against existing QA 
 ### Local dependency manifests
 
 requirements.yml declares pinned Ansible collections, including their transitive dependencies, for ansible-galaxy collection install. It is a dependency manifest rather than a playbook. tf/.terraform.lock.hcl records the selected Terraform provider versions and verified package hashes for workstation initialization.
+
+The existing Keycloak coordinator also supports a plan-bound RSA 4096 RS256 signing prerequisite for QA hostname rollouts, with active public-key verification and retained previous key providers.
