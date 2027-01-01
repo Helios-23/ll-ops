@@ -524,7 +524,6 @@
   no_log: true
   when:
     - pharos_app_deploy_existing_config.stat.exists
-    - pharos_app_deploy_staged_config.stat.exists
 
 - name: Read new app configuration privately for connection preservation
   ansible.builtin.slurp:
@@ -558,6 +557,13 @@
     - pharos_app_deploy_staged_config.stat.exists
     - (pharos_app_deploy_existing_config_raw.content | b64decode).splitlines() | select('match', '^db_[a-z0-9_]+=') | list | length > 0
 
+- name: Require the existing operator configuration for a preserved refresh
+  ansible.builtin.assert:
+    that:
+      - pharos_app_deploy_existing_config.stat.isreg | default(false)
+    fail_msg: A preserved app refresh requires its existing regular operator configuration.
+  when: pharos_app_deploy_preserve_operator_config | bool
+
 - name: Preserve operator configuration during an artifact-only app refresh
   ansible.builtin.copy:
     dest: "{{ pharos_app_deploy_remote_stage_dir }}/app.conf"
@@ -569,7 +575,11 @@
   when:
     - pharos_app_deploy_preserve_operator_config | bool
     - pharos_app_deploy_existing_config.stat.exists
-    - pharos_app_deploy_staged_config.stat.exists
+
+- name: Refresh staged app configuration metadata after preservation
+  ansible.builtin.stat:
+    path: "{{ pharos_app_deploy_remote_stage_dir }}/app.conf"
+  register: pharos_app_deploy_staged_config
 
 - name: Validate an explicitly requested Proof inactivity policy
   ansible.builtin.assert:
