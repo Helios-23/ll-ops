@@ -770,7 +770,7 @@ def collector_validation(args,revision):
     return dict(status='not-run',source_revision=revision,authority='explicit-owner-request',owner_instruction=reason.strip())
 
 
-def deployed_kind(state,kind):
+def deployed_kind(state,kind,app_id=None):
     """Recover the latest successful artifact of one kind, independently of later app or runtime promotions."""
     key='pharos_app_deploy_archive_path' if kind=='app' else 'pharos_deploy_package_src'
     candidates=[]
@@ -779,6 +779,7 @@ def deployed_kind(state,kind):
         candidate=read(path,{})
         if candidate.get('status')!='deployed':continue
         variables=read(state/path.stem/'vars.json',{})
+        if app_id is not None and variables.get('app_id')!=app_id:continue
         artifact=variables.get(key)
         if not artifact:continue
         candidates.append((path.stat().st_mtime_ns,candidate,Path(artifact)))
@@ -833,7 +834,7 @@ def deploy_collectors(args,state):
         deleted=set(git(source,'diff','--diff-filter=D','--name-only',previous['revision'],candidate['revision']).splitlines())
         retired_assessments=[name for name in changed if name in deleted and name.startswith('tests/') and name.endswith('.rs')]
         runtime=deployed_kind(state,'runtime')
-        app=deployed_kind(state,'app')
+        app=deployed_kind(state,'app','proof_spa')
         deployed_runtime_inputs=[]
         retained_app_source_inputs=[]
         deployed_app_inputs=[]

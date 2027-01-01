@@ -21,6 +21,18 @@ spec.loader.exec_module(gate)
 
 
 class CoordinatorTests(unittest.TestCase):
+    def test_observe_promotion_cannot_establish_proof_app_source_custody(self):
+        for index,(app,revision) in enumerate((('proof_spa','a'*40),('pharos_observe','b'*40)),1):
+            batch=str(index)*24;folder=self.state/batch;folder.mkdir(parents=True)
+            artifact=folder/'app.tar.gz';artifact.write_bytes(app.encode())
+            c.write(folder/'vars.json',dict(app_id=app,pharos_app_deploy_archive_path=str(artifact)))
+            record=c.candidate_path(self.state,batch)
+            c.write(record,dict(status='deployed',revision=revision,sha256=c.digest(artifact)))
+            os.utime(record,ns=(index*1000000000,index*1000000000))
+        self.assertEqual(c.deployed_kind(self.state,'app')['revision'],'b'*40)
+        self.assertEqual(c.deployed_kind(self.state,'app','proof_spa')['revision'],'a'*40)
+        self.assertEqual(c.deployed_kind(self.state,'app','architect'),{})
+
     def test_prior_hostname_gate_without_actual_issuer_evidence_cannot_reach_dns_or_installation(self):
         frozen=self.root/'frozen';frozen.mkdir()
         previous_gate=dict(status='pass',source_revision='a'*40,package_sha256='b'*64)
