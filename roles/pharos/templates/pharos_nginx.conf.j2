@@ -133,6 +133,7 @@ server {
 {% else %}
 {% for application in application_domains.values() %}
     location ~ ^{{ application.root_url[:-1] }}(?:/|$) {
+        access_log off;
         return 308 https://{{ application.name }}$request_uri;
     }
 {% endfor %}

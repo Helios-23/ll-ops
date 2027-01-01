@@ -680,6 +680,8 @@ For the native login deadline migration on web0, use one coordinated app batch p
 
 To activate a dedicated UCAL queue on web0, deploy the runtime with account-scoped claims first. In the coordinated UCAL app batch, set `pharos_app_deploy_ucal_queue_actor_id` to the positive account ID read from the operator's authenticated profile. The role requires preserved configuration and rejects an existing worker setting. It stages `queue_actor_id` before `queue_enabled=1`. Verify the registration job reached succeeded under that account before registering the job for V1.4.2. Subsequent preserved refreshes retain both settings.
 
+The cutover waits for verified native TLS health after restarting the listener, with bounded connection and total request timeouts. It retries startup for at most twelve attempts before restoring the retained configuration and routes. Legacy app redirects disable access logging so authorization-return query parameters do not enter redirect logs.
+
 The hostname cutover selects only regular app configuration files from the listener configuration. QA explicitly admits `/etc/pharos` and the existing `/var/lib/pharos/qa-cutover-122027ae/operator` directory; other directories and aliased files remain rejected. This retains the current UCAL and Beacon Beats overlays without moving credentials.
 
 Before runtime installation, the app log policy redirects only the retained QA cutover access-log paths and the existing Observe QA log writer into `/var/log/pharos/<app>.log`. Existing records remain at their original paths; configuration backups preserve recovery inputs. Other unconfined paths still stop deployment.

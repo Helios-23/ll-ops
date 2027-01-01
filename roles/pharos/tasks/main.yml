@@ -148,7 +148,11 @@
 
     - name: Require verified native TLS before loading the app host routes
       ansible.builtin.command:
-        argv: "{{ ['/usr/bin/curl','--fail','--silent','--show-error','--proto','=https','--tlsv1.2'] + (['--unix-socket',pharos_socket_path] if pharos_use_socket else ['--connect-to',pharos_domain ~ ':443:' ~ pharos_service_host ~ ':' ~ pharos_service_port | string]) + ['https://' ~ pharos_domain ~ '/health','--output','/dev/null'] }}"
+        argv: "{{ ['/usr/bin/curl','--fail','--silent','--show-error','--connect-timeout','3','--max-time','5','--proto','=https','--tlsv1.2'] + (['--unix-socket',pharos_socket_path] if pharos_use_socket else ['--connect-to',pharos_domain ~ ':443:' ~ pharos_service_host ~ ':' ~ pharos_service_port | string]) + ['https://' ~ pharos_domain ~ '/health','--output','/dev/null'] }}"
+      register: pharos_application_native_ready
+      until: pharos_application_native_ready.rc == 0
+      retries: 12
+      delay: 5
       changed_when: false
       when: pharos_application_hosts | length > 0
       tags: pharos_nginx
