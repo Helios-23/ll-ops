@@ -4,7 +4,8 @@ data "google_compute_image" "ubuntu_2404" {
 }
 
 locals {
-  pharos_public_ipv4 = google_compute_address.pharos.address
+  pharos_public_ipv4       = google_compute_address.pharos.address
+  pharos_application_hosts = jsondecode(file("${path.module}/../group_vars/qa_web/application_hosts.json")).pharos_application_hosts
 
   spaceship_dns_records = concat(
     [
@@ -64,6 +65,14 @@ locals {
         name  = "_dmarc"
         ttl   = 1800
         value = "v=DMARC1; p=none; rua=mailto:rua@dmarc.brevo.com"
+      }
+    ],
+    [
+      for app in values(local.pharos_application_hosts) : {
+        type    = "A"
+        name    = trimsuffix(app.name, ".${var.domain}")
+        ttl     = var.dns_ttl
+        address = local.pharos_public_ipv4
       }
     ],
     [
@@ -187,4 +196,13 @@ resource "spaceship_dns_records" "root" {
   domain = var.domain
 
   records = local.spaceship_dns_records
+
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for app in values(local.pharos_application_hosts) : endswith(app.name, ".${var.domain}")
+      ])
+      error_message = "Application hostnames must belong to the managed DNS zone."
+    }
+  }
 }

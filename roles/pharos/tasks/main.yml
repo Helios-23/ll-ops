@@ -1,7 +1,20 @@
-- name: Check which Pharos TLS certificates already exist per domain_list entry
+- name: Require bounded application hostname and mount declarations
+  ansible.builtin.assert:
+    that:
+      - item.value.name is match('^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)+$')
+      - item.value.root_url is match('^/[a-z0-9][a-z0-9_-]*/$')
+      - (pharos_application_hosts.values() | map(attribute='name') | list | unique | length) == (pharos_application_hosts | length)
+      - ((domain_list | selectattr('name', 'equalto', item.value.name) | map(attribute='root_url') | list) | difference([item.value.root_url]) | length) == 0
+    fail_msg: Application DNS hosts must be distinct and preserve their declared app mount.
+  loop: "{{ pharos_application_hosts | dict2items }}"
+  tags:
+    - pharos_domains
+    - pharos_nginx
+
+- name: Check which Pharos TLS certificates already exist per configured domain
   stat:
     path: /etc/letsencrypt/live/{{ item.name }}/fullchain.pem
-  loop: "{{ domain_list }}"
+  loop: "{{ pharos_vhost_domains }}"
   register: pharos_certbot_cert_results
   tags: pharos_domains
 

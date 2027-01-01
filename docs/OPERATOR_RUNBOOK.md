@@ -455,6 +455,15 @@ Operator authorization covers adding the auth tenant on the shared host. Existin
 `tests/check_keycloak_live.py` runs on the shared host as root using the retained private credentials. It never prints passwords or tokens and always verifies the public certificate. Its `inspect` action checks issuer and the configured administrator; `create` makes a uniquely named disposable acceptance realm/account, `verify` proves persistence after a controlled `keycloak.service` stop/start, and `cleanup` removes only that owned realm/state. Pass `--admin-user ll-admin` for this host. Never reboot or restart Nginx/Pharos for this identity-service persistence check.
 
 
+### Configured application hostnames
+
+`group_vars/qa_web/application_hosts.json` is the shared declaration for Terraform DNS and the Pharos Ansible vhosts. It maps Proof to `proof.llight.io`, Architect to `architect.llight.io`, UCAL to `ucal.llight.io`, and Beacon Beats to `beacon-beats.llight.io`, preserving each application mount. Terraform adds the four A records to the existing zone resource, using the existing reserved Pharos address. Ansible includes these hosts in certificate provisioning and vhost rendering; no manually maintained DNS entries are required.
+
+Use the same private, saved, DNS-targeted plan procedure above and select `--apps` in `bin/check_keycloak_dns_plan.py`. This accepts only the four selected A records, preserves every existing record, and accepts an unchanged plan once all four records are configured. A saved plan or its JSON can contain secrets; retain both with owner-only permissions under ignored `dist/`. Apply only the accepted saved plan, without auto-approve, after deployment readiness and coordinator checks. Never run the broad bootstrap apply for application hostnames.
+
+DNS registration alone does not complete application host separation. Coordinate certificate provisioning, application routing, issuer callbacks, session-cookie ownership and Proof target origins before promoting the hostname cutover. Keep the current application URLs working until that cutover passes the local deployment gate.
+
+
 ### Subscription application integration
 
 The hosted subscription service and Proof use `pharos-access-qa` on `auth.llight.io`. Their approved HTTPS callback URLs and confidential provisioner are configured through the QA deployment roles. Local subscription review and mail capture use isolated development issuers and databases. Keep localhost callbacks and private capture forwarding off the hosted Keycloak installation.

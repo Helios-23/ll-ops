@@ -1,0 +1,8 @@
+{
+  "pharos_application_hosts": {
+    "proof_spa": {"name": "proof.llight.io", "root_url": "/proof/"},
+    "architect": {"name": "architect.llight.io", "root_url": "/architect/"},
+    "ucal": {"name": "ucal.llight.io", "root_url": "/ucal/"},
+    "commerce_spa": {"name": "beacon-beats.llight.io", "root_url": "/beacon-beats/"}
+  }
+}

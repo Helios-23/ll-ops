@@ -1,3 +1,4 @@
+{% set configured_domains = pharos_vhost_domains | default(domain_list) %}
 upstream pharos_app {
 {% if pharos_use_socket %}
     server unix:{{ pharos_socket_path }};
@@ -40,7 +41,7 @@ map "$uri:$upstream_status:$upstream_http_content_type" $pharos_docs_framing {
 
 server {
     listen 80;
-    server_name {{ domain_list | map(attribute='name') | join(' ') }};
+    server_name {{ configured_domains | map(attribute='name') | join(' ') }};
     add_header Content-Security-Policy $pharos_shared_csp always;
 
     location ^~ /.well-known/acme-challenge/ {
@@ -59,7 +60,7 @@ server {
     }
 }
 
-{% for domain in domain_list %}
+{% for domain in configured_domains %}
 {% set pharos_hsts = "max-age=31536000" if domain.name == pharos_domain else "max-age=86400" %}
 server {
     listen 443 ssl http2;

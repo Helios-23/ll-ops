@@ -8,6 +8,11 @@ output "pharos_fqdn" {
   value       = "pharos.${var.domain}"
 }
 
+output "pharos_application_hosts" {
+  description = "Application DNS hosts shared with the QA Ansible inventory."
+  value       = local.pharos_application_hosts
+}
+
 output "dns_records" {
   description = "DNS records configured for the domain."
   value       = local.spaceship_dns_records

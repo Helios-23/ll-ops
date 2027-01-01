@@ -1,4 +1,6 @@
 pharos_domain: "{{ fqdn }}"
+pharos_application_hosts: {}
+pharos_vhost_domains: "{{ (domain_list + (pharos_application_hosts.values() | list)) | unique(attribute='name') | list }}"
 domain_list:
   - name: "{{ pharos_domain }}"
     root_url: "/dev_docs/"
