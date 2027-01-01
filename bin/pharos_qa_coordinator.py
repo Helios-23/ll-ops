@@ -321,6 +321,13 @@ def guard(args, state):
                 raise ValueError('The frozen Keycloak provider changed after validation.')
             result['provider_sha256'] = digest(jar)
     if args.kind == 'runtime':
+        access = lease.get('access')
+        if access:
+            if digest(access['binary']) != access['sha256']:
+                raise ValueError('The frozen Access prerequisite changed.')
+            result['access'] = access
+        if lease.get('access_recovery'):
+            result['access_recovery'] = lease['access_recovery']
         sources = lease.get('migration_sources')
         if not sources or digest(sources['path']) != sources['sha256']:
             raise ValueError('Runtime deployment requires the intact migration sources from its batch.')
@@ -396,9 +403,11 @@ def deploy_keycloak(args, state):
             raise ValueError('Keycloak audit requires the clean, pushed ops main revision.')
         command = ['ansible-playbook', 'keycloak.yml', '-l', 'web0', '-t', 'keycloak', '--extra-vars']
         signing_only=getattr(args,'rsa4096_signing',False)
-        if signing_only and (getattr(args,'provider',None) or getattr(args,'validation',None)):
+        service_only=getattr(args,'service_clients',False)
+        if (signing_only or service_only) and (signing_only and service_only or getattr(args,'provider',None) or getattr(args,'validation',None)):
             raise ValueError('The signing-key prerequisite must be separate from provider or audit changes.')
-        variables = {'keycloak_qa_audit_only': not signing_only,'keycloak_qa_signing_only':signing_only}
+        variables = {'keycloak_qa_audit_only': not (signing_only or service_only),
+                     'keycloak_qa_signing_only':signing_only,'keycloak_qa_service_clients_only':service_only}
         if getattr(args, 'provider', None):
             variables.update(keycloak_release(ops, revision, args))
         elif getattr(args, 'validation', None):
@@ -429,10 +438,11 @@ def deploy_keycloak(args, state):
             subprocess.run(command + ['@' + str(artifact)], cwd=ops, env=environment, check=True)
             result = dict(batch=batch, revision=revision, plan_sha256=args.apply, status='verified')
             if signing_only:result.update(scope='issuer-signing-key',rsa_bits=4096)
+            if service_only:result.update(scope='access-service-clients')
             if 'keycloak_qa_audit_candidate' in variables:
                 result.update(provider_sha256=variables['keycloak_qa_audit_candidate'],
                               previous_sha256=variables['keycloak_qa_audit_baseline'])
-            write(state / ('deployed-keycloak-signing.json' if signing_only else 'deployed-keycloak.json'), result)
+            write(state / ('deployed-keycloak-service-clients.json' if service_only else 'deployed-keycloak-signing.json' if signing_only else 'deployed-keycloak.json'), result)
             return result
         finally:
             (state / 'active.json').unlink(missing_ok=True)
@@ -559,6 +569,34 @@ def hostname_plan(ops, variables, report, frozen, source=None):
                 plan_sha256=report['dns_plan_sha256'], ops_revision=revision)
 
 
+def freeze_access_prerequisite(variables, report, candidate, frozen, state):
+    """Bind the co-deployed Access binary and its exact-target Proof policy gate."""
+    selected = variables.get('pharos_qa_access_binary')
+    receipt = report.get('access_prerequisite')
+    if not selected:
+        if receipt is not None:
+            raise ValueError('Access validation requires its selected binary.')
+        return None
+    binary = Path(selected).resolve(strict=True)
+    sha = digest(binary)
+    if (not isinstance(receipt, dict) or receipt.get('status') != 'pass'
+            or receipt.get('source_revision') != candidate['revision']
+            or receipt.get('target') != 'linux-x86_64-gnu'
+            or receipt.get('binary_sha256') != sha
+            or receipt.get('proof_callback_status') != 303
+            or receipt.get('authenticated_read') is not True
+            or not re.fullmatch(r'[a-f0-9]{64}', receipt.get('baseline_sha256', ''))
+            or read(state / 'deployed-keycloak-service-clients.json', {}).get('status') != 'verified'):
+        raise ValueError('Access prerequisite requires its exact Linux callback gate and coordinated service clients.')
+    target = (frozen / 'pharos_access_service').resolve()
+    shutil.copyfile(binary, target)
+    target.chmod(0o400)
+    if digest(target) != sha:
+        raise ValueError('Frozen Access prerequisite changed.')
+    variables['pharos_qa_access_binary'] = str(target)
+    return dict(binary=str(target), sha256=sha, baseline_sha256=receipt['baseline_sha256'])
+
+
 def deploy(args, state):
     """Freeze the exact QA artifact and record either validation or an explicit owner waiver."""
     with locked(state):
@@ -616,6 +654,9 @@ def deploy(args, state):
             if (not mirrored.is_file() or digest(mirrored) != digest(declaration)
                     or report.get('application_hosts_sha256') != digest(declaration)):
                 raise ValueError('Runtime collector hosts must match the validated Terraform and Ansible declaration.')
+        access = freeze_access_prerequisite(variables, report, candidate, frozen, state) if args.kind == 'runtime' else None
+        if variables.get('pharos_qa_configure_application_hosts') and not access:
+            raise ValueError('Hostname promotion requires the matched Access service prerequisite.')
         dns = hostname_plan(ops, variables, report, frozen, Path(candidate['repo']))
         if dns:
             variables['pharos_qa_application_dns_plan'] = dns['plan']
@@ -628,6 +669,7 @@ def deploy(args, state):
         lease = {'batch': args.batch, 'kind': args.kind, 'artifact': str(target), 'sha256': sha, 'pid': os.getpid(), 'token': secrets.token_hex(32)}
         if args.kind == 'runtime':
             lease['migration_sources'] = freeze_migration_sources(candidate, frozen)
+            if access: lease['access'] = access
         write(state / 'active.json', lease)
         candidate.update(status='deploying', sha256=sha, validation_status=report['status'])
         if waived:
@@ -646,6 +688,8 @@ def deploy(args, state):
                 for consumer in consumers:
                     write(runner_input_path(consumer), runtime_inputs)
                 write(state / 'runtime-inputs.json', runtime_inputs)
+            if access:
+                write(state / 'deployed-access.json', dict(access, batch=args.batch, revision=candidate['revision']))
             candidate['status'] = 'deployed'
             write(state / 'deployed.json', {'revision': candidate['revision'], 'repo': candidate['repo'], 'batch': args.batch, 'kind': args.kind, 'sha256': sha})
             completed = {item['revision'] for item in candidate['requests']}
@@ -707,6 +751,10 @@ def recover_runtime(args,state):
             pharos_deploy_native_artifact_root=str((state/args.batch/'runtime-inputs').resolve()))
         write(frozen/'vars.json',variables)
         write(frozen/'validation.json',read(state/args.batch/'validation.json'))
+        access = read(state / 'deployed-access.json', {})
+        access_recovery = {key: access[key] for key in ('sha256', 'baseline_sha256')} if access.get('baseline_sha256') and access.get('revision') != candidate['revision'] else None
+        if access_recovery: variables['pharos_qa_access_recovery'] = True
+        write(frozen/'vars.json',variables)
         binding=freeze_runtime_inputs(candidate,variables,frozen)
         recovered=dict(candidate,batch=batch,status='deploying',requests=[],recovery_of=args.batch,
                        ops_revision=git(ops,'rev-parse','HEAD'))
@@ -714,6 +762,7 @@ def recover_runtime(args,state):
         lease=dict(batch=batch,kind='runtime',artifact=variables['pharos_deploy_package_src'],
             sha256=candidate['sha256'],pid=os.getpid(),token=secrets.token_hex(32),
             migration_sources=freeze_migration_sources(candidate,frozen))
+        if access_recovery: lease['access_recovery'] = access_recovery
         write(state/'active.json',lease)
         environment=dict(os.environ,PHAROS_QA_COORDINATOR_LEASE=lease['token'],PHAROS_QA_COORDINATOR_STATE=str(state))
         try:
@@ -723,6 +772,8 @@ def recover_runtime(args,state):
             write(state/'runtime-inputs.json',binding)
             write(state/'deployed.json',dict(revision=candidate['revision'],repo=candidate['repo'],
                 batch=batch,kind='runtime',sha256=candidate['sha256'],recovery_of=args.batch))
+            if access_recovery:
+                write(state/'deployed-access.json', dict(sha256=access_recovery['baseline_sha256'], revision=candidate['revision'], batch=batch, recovery_of=access['batch']))
             recovered['status']='deployed'
         except BaseException:
             recovered['status']='failed';raise
@@ -978,6 +1029,7 @@ def main():
     sub.add_argument('--provider', type=Path, help='Locally validated QA issuer listener archive.')
     sub.add_argument('--validation', type=Path, help='Source-bound local provider smoke receipt.')
     sub.add_argument('--rsa4096-signing',action='store_true',help='Plan or create only the RSA 4096 QA signing-key prerequisite.')
+    sub.add_argument('--service-clients',action='store_true',help='Plan or reconcile only the existing Access service credential purposes.')
     sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
     sub.add_argument('--owner-no-validation-reason', help='Use only for an explicit owner instruction to deploy this web0 QA batch without tests or validation; the report must say not-run.')
     sub=commands.add_parser('recover-runtime',help='Restore an exact retained successful runtime after an outage.')

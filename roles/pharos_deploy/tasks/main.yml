@@ -208,6 +208,14 @@
       ansible.builtin.fail:
         msg: The installed app bundles could not be archived for runtime package installation.
 
+- name: Stage the coordinated Access prerequisite before stopping the runtime
+  ansible.builtin.include_role:
+    name: pharos_access
+    tasks_from: qa_runtime.yml
+  vars:
+    pharos_qa_access_phase: stage
+  when: pharos_qa_access_binary | default('') | length > 0
+
 - name: Stop existing Pharos services before runtime package installation
   ansible.builtin.systemd:
     name: "{{ item }}"
@@ -401,6 +409,14 @@
     - not pharos_deploy_preserve_existing_apps | bool
     - item.skipped is not defined or not item.skipped
   notify: Restart Pharos services
+
+- name: Activate Access immediately before its matched native consumer
+  ansible.builtin.include_role:
+    name: pharos_access
+    tasks_from: qa_runtime.yml
+  vars:
+    pharos_qa_access_phase: activate
+  when: pharos_qa_access_binary | default('') | length > 0
 
 - name: Restart the runtime before rotating its retained packages
   ansible.builtin.meta: flush_handlers

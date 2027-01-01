@@ -1,0 +1,95 @@
+- name: Require the active runtime lease for the Access prerequisite
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/bin/pharos_qa_coordinator.py", guard, --kind, runtime, --artifact, "{{ pharos_deploy_package_src }}"]
+  environment:
+    PHAROS_QA_COORDINATOR_LEASE: "{{ lookup('env', 'PHAROS_QA_COORDINATOR_LEASE') }}"
+    PHAROS_QA_COORDINATOR_STATE: "{{ lookup('env', 'PHAROS_QA_COORDINATOR_STATE') }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  register: qa_access_runtime_lease
+
+- name: Bind only the checksummed Access companion selected by the runtime coordinator
+  ansible.builtin.set_fact:
+    qa_access_release: "{{ (qa_access_runtime_lease.stdout | from_json).get('access', {}) }}"
+    qa_access_recovery: "{{ (qa_access_runtime_lease.stdout | from_json).get('access_recovery', {}) }}"
+
+- name: Stage the exact validated Access companion while retaining its incumbent
+  when: pharos_qa_access_phase == 'stage'
+  block:
+    - name: Measure the existing Access binary
+      ansible.builtin.stat:
+        path: /opt/pharos-access/current/bin/pharos_access_service
+        follow: true
+        checksum_algorithm: sha256
+      register: qa_access_incumbent
+    - name: Require the locally admitted rollback identity
+      ansible.builtin.assert:
+        that:
+          - qa_access_release.sha256 is match('^[a-f0-9]{64}$')
+          - qa_access_release.baseline_sha256 is match('^[a-f0-9]{64}$')
+          - qa_access_incumbent.stat.isreg | default(false)
+          - qa_access_incumbent.stat.checksum == qa_access_release.baseline_sha256
+    - name: Create the immutable companion release directory
+      ansible.builtin.file:
+        path: "/opt/pharos-access/releases/{{ qa_access_release.sha256 }}/bin"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Install only the checksummed native companion
+      ansible.builtin.copy:
+        src: "{{ qa_access_release.binary }}"
+        dest: "/opt/pharos-access/releases/{{ qa_access_release.sha256 }}/bin/pharos_access_service"
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Measure the staged companion before either service changes
+      ansible.builtin.stat:
+        path: "/opt/pharos-access/releases/{{ qa_access_release.sha256 }}/bin/pharos_access_service"
+        follow: false
+        checksum_algorithm: sha256
+      register: qa_access_staged
+    - name: Require the staged binary to retain the admitted checksum
+      ansible.builtin.assert:
+        that:
+          - qa_access_staged.stat.isreg | default(false)
+          - qa_access_staged.stat.checksum == qa_access_release.sha256
+
+- name: Activate or recover the matched Access runtime without replacing configuration or data
+  when: pharos_qa_access_phase in ['activate', 'recover']
+  vars:
+    selected_sha: "{{ qa_access_release.sha256 if pharos_qa_access_phase == 'activate' else qa_access_recovery.baseline_sha256 }}"
+  block:
+    - name: Require the exact retained executable before switching the service
+      ansible.builtin.stat:
+        path: "/opt/pharos-access/releases/{{ selected_sha }}/bin/pharos_access_service"
+        follow: false
+        checksum_algorithm: sha256
+      register: qa_access_selected
+    - name: Refuse a missing or changed Access executable
+      ansible.builtin.assert:
+        that:
+          - selected_sha is match('^[a-f0-9]{64}$')
+          - qa_access_selected.stat.isreg | default(false)
+          - qa_access_selected.stat.checksum == selected_sha
+    - name: Select the checksummed release
+      ansible.builtin.file:
+        src: "/opt/pharos-access/releases/{{ selected_sha }}"
+        dest: /opt/pharos-access/current
+        state: link
+        owner: root
+        group: root
+    - name: Restart only Access for its matched native consumer
+      ansible.builtin.systemd_service:
+        name: pharos-access.service
+        state: restarted
+    - name: Require the existing Access readiness route
+      ansible.builtin.uri:
+        url: http://localhost:7624/health/ready
+        status_code: 200
+        timeout: 5
+      register: qa_access_ready
+      until: qa_access_ready.status | default(0) == 200
+      retries: 10
+      delay: 1

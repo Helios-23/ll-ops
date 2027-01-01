@@ -56,6 +56,27 @@ class CoordinatorTests(unittest.TestCase):
             with self.assertRaises(ValueError):c.deploy_keycloak(args,self.state)
             execute.assert_not_called()
 
+    def test_access_prerequisite_requires_callback_custody_and_exact_binary(self):
+        binary=self.root/'access';binary.write_bytes(b'validated Linux access service')
+        frozen=self.root/'frozen';frozen.mkdir()
+        candidate=dict(revision='a'*40)
+        receipt=dict(status='pass',source_revision='a'*40,target='linux-x86_64-gnu',
+            binary_sha256=c.digest(binary),baseline_sha256='b'*64,
+            proof_callback_status=303,authenticated_read=True)
+        variables=dict(pharos_qa_access_binary=str(binary))
+        with self.assertRaises(ValueError):
+            c.freeze_access_prerequisite(variables,dict(access_prerequisite=receipt),candidate,frozen,self.state)
+        self.state.mkdir(exist_ok=True)
+        c.write(self.state/'deployed-keycloak-service-clients.json',dict(status='verified'))
+        invalid=dict(receipt,proof_callback_status=400)
+        with self.assertRaises(ValueError):
+            c.freeze_access_prerequisite(variables,dict(access_prerequisite=invalid),candidate,frozen,self.state)
+        result=c.freeze_access_prerequisite(variables,dict(access_prerequisite=receipt),candidate,frozen,self.state)
+        self.assertEqual(c.digest(result['binary']),receipt['binary_sha256'])
+        binary.write_bytes(b'changed binary');variables['pharos_qa_access_binary']=str(binary)
+        with self.assertRaises(ValueError):
+            c.freeze_access_prerequisite(variables,dict(access_prerequisite=receipt),candidate,frozen,self.state)
+
     def test_retained_recovery_requires_matching_success_and_exact_package_bytes(self):
         batch='a'*24;folder=self.state/batch;folder.mkdir(parents=True)
         artifact=folder/'retained.deb';artifact.write_bytes(b'previously validated package')
@@ -140,7 +161,11 @@ class CoordinatorTests(unittest.TestCase):
         plan.write_bytes(b'local saved plan')
         revision = 'a' * 40
         variables = dict(pharos_qa_configure_application_hosts=True, pharos_qa_application_dns_plan=str(plan))
-        report = dict(status='pass', ops_revision=revision, dns_plan_sha256=c.digest(plan))
+        report = dict(status='pass', ops_revision=revision, dns_plan_sha256=c.digest(plan),
+                      issuer_compatibility=dict(status='pass', local_login_status=303, rsa_bits=4096))
+        helper=stage/'source/scripts/security_assurance/qa_application_hosts.py'
+        helper.parent.mkdir(parents=True)
+        helper.write_text('def public_signing_profile(): return {"rsa_bits":4096}\n')
         old = [dict(type='A', name='pharos', address='192.0.2.4', ttl=3600)]
         new = old + [dict(type='A', name=name, address='192.0.2.4', ttl=3600)
                      for name in ('proof', 'architect', 'ucal', 'beacon-beats')]
@@ -151,12 +176,12 @@ class CoordinatorTests(unittest.TestCase):
              patch.object(c, 'git', side_effect=lambda repo, *args: 'main' if args[0]=='branch' else revision), \
              patch.object(c.shutil, 'which', return_value='/local/terraform'), \
              patch.object(c.subprocess, 'run', return_value=SimpleNamespace(stdout=json.dumps(document))):
-            accepted = c.hostname_plan(ROOT, variables, report, stage)
+            accepted = c.hostname_plan(ROOT, variables, report, stage, stage/'source')
             self.assertEqual(accepted['preserved_records'], 1)
             self.assertEqual(Path(accepted['plan']).read_bytes(), plan.read_bytes())
             for field in ('ops_revision', 'dns_plan_sha256'):
                 with self.subTest(field=field), self.assertRaises(ValueError):
-                    c.hostname_plan(ROOT, variables, dict(report, **{field: 'b'*len(report[field])}), stage)
+                    c.hostname_plan(ROOT, variables, dict(report, **{field: 'b'*len(report[field])}), stage, stage/'source')
 
     def test_two_independent_chats_consolidate_and_do_not_remove_later_submission(self):
         base = c.git(self.repo, 'rev-parse', 'HEAD')
@@ -203,7 +228,7 @@ class CoordinatorTests(unittest.TestCase):
                         return real_run(command, **kwargs)
                     self.assertEqual(command[1:6], ['keycloak.yml', '-l', 'web0', '-t', 'keycloak'])
                     if not command[-1].startswith('@'):
-                        self.assertEqual(json.loads(command[-1]), {'keycloak_qa_audit_only': True})
+                        self.assertEqual(json.loads(command[-1]), {'keycloak_qa_audit_only': True, 'keycloak_qa_signing_only': False, 'keycloak_qa_service_clients_only': False})
                         self.assertFalse((self.state / 'active.json').exists())
                         return
                     args = SimpleNamespace(kind='keycloak', artifact=command[-1][1:])
@@ -587,7 +612,7 @@ class ResponseProviderTests(unittest.TestCase):
             self.assertNotIn('/events',tasks)
             self.assertNotIn('method: PUT',tasks)
             play=yaml.safe_load((ROOT/'keycloak.yml').read_text())[0]
-            self.assertEqual(play['tasks'][0]['when'],'keycloak_qa_provider_only | bool')
+            self.assertTrue(any(task.get('when')=='keycloak_qa_provider_only | bool' for task in play['tasks']))
             with self.assertRaisesRegex(ValueError,'baseline'):
                 c.response_provider_delta(stage,baseline,candidate,'0'*64)
 

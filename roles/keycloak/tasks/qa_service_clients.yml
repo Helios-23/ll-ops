@@ -1,0 +1,122 @@
+- name: Restrict service-client reconciliation to the existing QA realm
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'web0'
+      - groups['qa_web'] == ['web0']
+      - keycloak_hostname == 'https://auth.llight.io'
+
+- name: Reuse the existing issuer operator authentication
+  ansible.builtin.include_role:
+    name: pharos_app_deploy
+    tasks_from: proof_iam_auth.yml
+
+- name: Read the protected existing Access environment
+  ansible.builtin.slurp:
+    src: /etc/pharos-access/service.env
+  register: qa_service_environment
+  no_log: true
+
+- name: Select only the three existing service credential values
+  ansible.builtin.set_fact:
+    pharos_access_environment: >-
+      {% set result = {} %}
+      {% for line in (qa_service_environment.content | b64decode).splitlines() %}
+      {% set parts = line.split('=', 1) %}
+      {% if parts | length == 2 and parts[0] in ['PHAROS_ACCESS_AUTHORIZATION_SECRET', 'PHAROS_ACCESS_MANAGEMENT_SECRET', 'PHAROS_PROOF_ACCESS_POLICY_SECRET'] %}
+      {% set unused = result.update({parts[0]: parts[1].strip().strip('"').strip("'")}) %}
+      {% endif %}
+      {% endfor %}
+      {{ result }}
+    pharos_access_admin: "{{ proof_iam_admin }}"
+    qa_service_inventory: []
+  no_log: true
+
+- name: Require the existing three distinct protected service credentials
+  ansible.builtin.assert:
+    that:
+      - pharos_access_environment | length == 3
+      - pharos_access_environment.values() | unique | length == 3
+      - item is match('^[A-Za-z0-9]{32,128}$')
+  loop: "{{ pharos_access_environment.values() | list }}"
+  no_log: true
+
+- name: Read only the three declared service-client registrations
+  ansible.builtin.uri:
+    url: "https://auth.llight.io/admin/realms/pharos-access-qa/clients?clientId={{ item | urlencode }}&max=2"
+    headers:
+      Authorization: "Bearer {{ proof_iam_admin.json.access_token }}"
+    follow_redirects: none
+  loop: [pharos-access-authorization, pharos-access-management, pharos-proof-policy]
+  register: qa_service_clients
+  no_log: true
+
+- name: Refuse ambiguous or externally owned service-client identities
+  ansible.builtin.assert:
+    that:
+      - item.json | length <= 1
+      - item.json | length == 0 or (item.json[0].attributes | default({})).get('pharos.service-purpose') == item.item
+  loop: "{{ qa_service_clients.results }}"
+  no_log: true
+
+- name: Bind the exact client registration inventory and protected credential bytes
+  ansible.builtin.set_fact:
+    qa_service_plan_sha256: "{{ [qa_service_clients.results | map(attribute='json') | list, pharos_access_environment, 'pharos-access', 60] | to_json(sort_keys=true) | hash('sha256') }}"
+  no_log: true
+
+- name: Report the scoped service-client plan
+  ansible.builtin.debug:
+    msg:
+      realm: pharos-access-qa
+      clients: [pharos-access-authorization, pharos-access-management, pharos-proof-policy]
+      audience: pharos-access
+      maximum_lifetime_seconds: 60
+      plan_sha256: "{{ qa_service_plan_sha256 }}"
+
+- name: Reconcile only the unchanged coordinator-approved service-client plan
+  when: keycloak_qa_audit_apply | default(false) | bool and not ansible_check_mode
+  block:
+    - name: Require the exact coordinator lease
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/bin/pharos_qa_coordinator.py", guard, --kind, keycloak, --artifact, "{{ keycloak_qa_audit_artifact }}"]
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      register: qa_service_lease
+    - name: Refuse a changed service-client policy or credential input
+      ansible.builtin.assert:
+        that:
+          - (qa_service_lease.stdout | from_json).plan_sha256 == qa_service_plan_sha256
+    - name: Reuse the exact owned service-client reconciliation
+      ansible.builtin.include_role:
+        name: pharos_access
+        tasks_from: qa_service_client.yml
+      loop:
+        - {key: pharos-access-authorization, value: PHAROS_ACCESS_AUTHORIZATION_SECRET}
+        - {key: pharos-access-management, value: PHAROS_ACCESS_MANAGEMENT_SECRET}
+        - {key: pharos-proof-policy, value: PHAROS_PROOF_ACCESS_POLICY_SECRET}
+      loop_control:
+        loop_var: pharos_access_service_client
+    - name: Require each actual issuer exchange to return its short-lived service grant
+      ansible.builtin.uri:
+        url: https://auth.llight.io/realms/pharos-access-qa/protocol/openid-connect/token
+        method: POST
+        body_format: form-urlencoded
+        body:
+          grant_type: client_credentials
+          client_id: "{{ item.key }}"
+          client_secret: "{{ pharos_access_environment[item.value] }}"
+        follow_redirects: none
+      loop:
+        - {key: pharos-access-authorization, value: PHAROS_ACCESS_AUTHORIZATION_SECRET}
+        - {key: pharos-access-management, value: PHAROS_ACCESS_MANAGEMENT_SECRET}
+        - {key: pharos-proof-policy, value: PHAROS_PROOF_ACCESS_POLICY_SECRET}
+      register: qa_service_grants
+      no_log: true
+    - name: Require the declared bearer type and maximum lifetime
+      ansible.builtin.assert:
+        that:
+          - item.status == 200
+          - item.json.token_type | lower == 'bearer'
+          - item.json.expires_in | int in range(1, 61)
+      loop: "{{ qa_service_grants.results }}"
+      no_log: true

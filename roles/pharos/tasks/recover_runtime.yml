@@ -8,6 +8,14 @@
   become: false
   changed_when: false
 
+- name: Recover the Access companion retained for the previous runtime
+  ansible.builtin.include_role:
+    name: pharos_access
+    tasks_from: qa_runtime.yml
+  vars:
+    pharos_qa_access_phase: recover
+  when: pharos_qa_access_recovery | default(false) | bool
+
 - name: Measure the selected original configuration backups without following aliases
   ansible.builtin.stat:
     path: "{{ item.backup }}"
