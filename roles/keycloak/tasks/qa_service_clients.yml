@@ -18,7 +18,7 @@
 
 - name: Select only the three existing service credential values
   ansible.builtin.set_fact:
-    pharos_access_environment: >-
+    qa_service_environment_json: >-
       {% set result = {} %}
       {% for line in (qa_service_environment.content | b64decode).splitlines() %}
       {% set parts = line.split('=', 1) %}
@@ -26,9 +26,14 @@
       {% set unused = result.update({parts[0]: parts[1].strip().strip('"').strip("'")}) %}
       {% endif %}
       {% endfor %}
-      {{ result }}
+      {{ result | to_json }}
     pharos_access_admin: "{{ proof_iam_admin }}"
     qa_service_inventory: []
+  no_log: true
+
+- name: Decode only the selected credential map
+  ansible.builtin.set_fact:
+    pharos_access_environment: "{{ qa_service_environment_json | from_json }}"
   no_log: true
 
 - name: Require the existing three distinct protected service credentials
