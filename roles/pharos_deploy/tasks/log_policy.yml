@@ -39,6 +39,30 @@
   ansible.builtin.set_fact:
     pharos_deploy_app_log_paths: []
 
+- name: Move known QA log writers into the managed retention directory
+  ansible.builtin.lineinfile:
+    path: "{{ item.source }}"
+    regexp: '^log_path='
+    line: "log_path={{ pharos_deploy_log_dir }}/{{ app_name }}.log"
+    backup: true
+  vars:
+    app_name: "{{ item.source | dirname | basename }}"
+    destinations: "{{ (item.content | b64decode).splitlines() | select('match', '^log_path=') | map('regex_replace', '^log_path=', '') | list }}"
+  loop: "{{ pharos_deploy_log_config_raw.results }}"
+  when:
+    - destinations | length == 1
+    - >-
+      destinations[0] is match('^/var/lib/pharos/qa-cutover-[a-f0-9]+/logs/' ~ app_name ~ '/access[.]log$')
+      or (app_name == 'pharos_observe' and destinations[0] == '/srv/pharos/observe-qa/logs/pharos_observe.log')
+  no_log: true
+
+- name: Refresh installed log destinations after the bounded QA path migration
+  ansible.builtin.slurp:
+    src: "{{ item.path }}"
+  loop: "{{ pharos_deploy_log_configs.files | selectattr('path', 'match', '^/srv/pharos/apps/[a-zA-Z0-9_-]+/app[.]conf$') | list }}"
+  register: pharos_deploy_log_config_raw
+  no_log: true
+
 - name: Require one confined app log destination per configuration
   ansible.builtin.assert:
     that:

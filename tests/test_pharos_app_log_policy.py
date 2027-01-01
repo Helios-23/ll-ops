@@ -14,6 +14,32 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class AppLogPolicyTests(unittest.TestCase):
+    def test_known_qa_writer_paths_migrate_without_touching_retained_logs(self):
+        source=yaml.safe_load((ROOT/'roles/pharos_deploy/tasks/log_policy.yml').read_text())
+        task=next(row for row in source if row['name']=='Move known QA log writers into the managed retention directory')
+        (ROOT/'target/test-runs').mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='log-writer-migration-',dir=ROOT/'target/test-runs') as temporary:
+            stage=Path(temporary); entries=[]; configs=[]
+            samples=[('ucal','/var/lib/pharos/qa-cutover-122027ae/logs/ucal/access.log',True),
+                     ('pharos_observe','/srv/pharos/observe-qa/logs/pharos_observe.log',True),
+                     ('architect','/var/lib/pharos/qa-cutover-122027ae/logs/ucal/access.log',False),
+                     ('proof_spa','/var/lib/pharos/qa-cutover-../logs/proof_spa/access.log',False)]
+            for app,path,changed in samples:
+                config=stage/app/'app.conf';config.parent.mkdir();raw='retained=value\nlog_path='+path+'\n';config.write_text(raw)
+                entries.append(dict(source=str(config),content=base64.b64encode(raw.encode()).decode()))
+                configs.append((config,raw,changed))
+            retained=stage/'access.log';retained.write_bytes(b'retained record\n')
+            play=stage/'local.yml';play.write_text(yaml.safe_dump([dict(hosts='localhost',gather_facts=False,
+                vars=dict(pharos_deploy_log_dir=str(stage/'managed'),pharos_deploy_log_config_raw=dict(results=entries)),tasks=[task])]))
+            config=stage/'ansible.cfg';config.write_text('[defaults]\nlocal_tmp='+str(stage/'ansible-tmp')+'\n')
+            result=subprocess.run(['ansible-playbook','-i','localhost,','-c','local',str(play)],cwd=ROOT,
+                env=dict(os.environ,ANSIBLE_CONFIG=str(config)),capture_output=True,text=True,timeout=60)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            for path,original,changed in configs:
+                expected='retained=value\nlog_path='+str(stage/'managed'/(path.parent.name+'.log'))+'\n' if changed else original
+                self.assertEqual(path.read_text(),expected)
+            self.assertEqual(retained.read_bytes(),b'retained record\n')
+
     def test_current_logrotate_render_matches_the_assessment_contract(self):
         import sys
         sys.path.insert(0,str(Path(os.environ.get('PHAROS_SOURCE_ROOT',ROOT.parent/'pharos'))/'scripts/security_assurance'))
