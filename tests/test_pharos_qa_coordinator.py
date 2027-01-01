@@ -77,6 +77,33 @@ class CoordinatorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.freeze_access_prerequisite(variables,dict(access_prerequisite=receipt),candidate,frozen,self.state)
 
+    def test_access_runner_binding_preserves_project_and_restores_the_prior_artifact(self):
+        runner=(self.root/'runner').resolve();runner.mkdir(mode=0o700)
+        native=runner/'asvs-qa-runtime-inputs.json';c.write(native,{})
+        old=self.repo/'prior-access';old.write_bytes(b'old validated ELF')
+        binary=self.root/'access';binary.write_bytes(b'new validated ELF')
+        frozen=self.root/'frozen';frozen.mkdir()
+        prior=dict(schema='pharos.asvs.qa-access-test-inputs.v1',project_id='a'*64,
+            target='https://pharos.llight.io',binary=str(old.resolve()),source_revision='b'*40,
+            linux_image='sha256:'+'c'*64)
+        selected=runner/'asvs-qa-access-test-inputs.json';c.write(selected,prior)
+        receipt=dict(status='pass',source_revision='d'*40,target='linux-x86_64-gnu',
+            binary_sha256=c.digest(binary),baseline_sha256=c.digest(old))
+        c.write(frozen/'validation.json',dict(access_prerequisite=receipt))
+        candidate=dict(repo=str(self.repo.resolve()),revision='d'*40)
+        variables=dict(pharos_qa_access_binary=str(binary))
+        bindings=c.prepare_access_runner_inputs(candidate,variables,frozen,[native])
+        self.assertEqual(len(bindings),1)
+        path,current=bindings[0]
+        self.assertEqual(current['project_id'],prior['project_id'])
+        self.assertEqual(current['linux_image'],prior['linux_image'])
+        self.assertEqual(c.digest(current['binary']),c.digest(binary))
+        c.write(path,current);c.restore_access_runner_inputs(frozen)
+        self.assertEqual(c.read(path),prior)
+        binary.write_bytes(b'changed bytes')
+        with self.assertRaises(ValueError):
+            c.prepare_access_runner_inputs(candidate,variables,frozen,[native])
+
     def test_retained_recovery_requires_matching_success_and_exact_package_bytes(self):
         batch='a'*24;folder=self.state/batch;folder.mkdir(parents=True)
         artifact=folder/'retained.deb';artifact.write_bytes(b'previously validated package')

@@ -221,6 +221,72 @@ def runner_input_path(value):
     return path
 
 
+def prepare_access_runner_inputs(candidate, variables, frozen, consumers):
+    """Retain the exact companion locally and preserve each existing project/image binding."""
+    selected = variables.get('pharos_qa_access_binary')
+    if not selected:
+        return []
+    receipt = read(frozen / 'validation.json', {}).get('access_prerequisite', {})
+    binary = Path(selected)
+    sha = digest(binary)
+    if (receipt.get('status') != 'pass' or receipt.get('source_revision') != candidate['revision']
+            or receipt.get('target') != 'linux-x86_64-gnu' or receipt.get('binary_sha256') != sha):
+        raise ValueError('Collector Access inputs require the exact validated deployed companion.')
+    repository = Path(git(candidate['repo'], 'rev-parse', '--path-format=absolute', '--git-common-dir')).parent
+    folder = repository / 'dist/binaries/qa-access' / sha
+    if folder.resolve() != folder:
+        raise ValueError('Access collector artifact custody cannot follow an alias.')
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = folder / 'pharos_access_service'
+    if target.exists():
+        if target.is_symlink() or digest(target) != sha:
+            raise ValueError('An immutable Access collector artifact changed.')
+    else:
+        shutil.copyfile(binary, target)
+        target.chmod(0o555)
+    if digest(target) != sha:
+        raise ValueError('The retained Access collector artifact changed during copy.')
+    bindings = []
+    for consumer in consumers:
+        path = runner_input_path(consumer).parent / 'asvs-qa-access-test-inputs.json'
+        if not path.exists():
+            continue
+        info = path.lstat()
+        if (path.resolve() != path or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o077 or info.st_size > 16384):
+            raise ValueError('Access collector registration must remain an owned private regular file.')
+        record = read(path)
+        if (not isinstance(record, dict) or set(record) != {'schema','project_id','target','binary','source_revision','linux_image'}
+                or record['schema'] != 'pharos.asvs.qa-access-test-inputs.v1'
+                or not re.fullmatch(r'[a-f0-9]{64}', record['project_id'])
+                or not re.fullmatch(r'sha256:[a-f0-9]{64}', record['linux_image'])):
+            raise ValueError('The existing Access collector project/image registration is invalid.')
+        prior = Path(record['binary'])
+        if prior.resolve() != prior or not prior.is_relative_to(repository) or not prior.is_file():
+            raise ValueError('The prior Access registration is outside repository artifact custody.')
+        if digest(prior) not in {sha, receipt.get('baseline_sha256')}:
+            raise ValueError('The existing Access collector binding identifies another installed artifact.')
+        backup = frozen / 'access-runner-inputs' / (hashlib.sha256(str(path).encode()).hexdigest() + '.json')
+        if not backup.exists():
+            backup.parent.mkdir(mode=0o700, exist_ok=True)
+            write(backup, dict(path=str(path), record=record))
+        bindings.append((path, dict(record, binary=str(target), source_revision=candidate['revision'])))
+    return bindings
+
+
+def restore_access_runner_inputs(frozen):
+    """Restore only the original project bindings retained with the recovered companion."""
+    for backup in (frozen / 'access-runner-inputs').glob('*.json'):
+        saved = read(backup)
+        path = Path(saved['path'])
+        runner_input_path(path.parent / 'asvs-qa-runtime-inputs.json')
+        current = read(path)
+        prior = saved['record']
+        if any(current.get(key) != prior.get(key) for key in ('schema','project_id','target','linux_image')):
+            raise ValueError('Recovery cannot replace another Access project or execution image binding.')
+        write(path, prior)
+
+
 def bind_runner_inputs(args, state):
     """Bind a local runner to a successful runtime batch and keep it current on later coordinated deployments."""
     with locked(state):
@@ -237,7 +303,12 @@ def bind_runner_inputs(args, state):
         consumers = read(state / 'runtime-input-consumers.json', [])
         if not isinstance(consumers, list) or len(consumers) >= 128 or any(not isinstance(item, str) for item in consumers):
             raise ValueError('The registered collector input list exceeds its bound.')
+        access = read(state / 'deployed-access.json', {})
+        if variables.get('pharos_qa_access_binary') and digest(variables['pharos_qa_access_binary']) != access.get('sha256'):
+            raise ValueError('Access collector rebinding requires the currently deployed companion.')
+        access_bindings = prepare_access_runner_inputs(candidate, variables, frozen, [path])
         write(path, binding)
+        for access_path, record in access_bindings: write(access_path, record)
         write(state / 'runtime-input-consumers.json', sorted(set([*consumers, str(path)])))
         write(state / 'runtime-inputs.json', binding)
     return {'status': 'bound', 'batch': args.batch, 'runner_state': str(path.parent)}
@@ -666,6 +737,7 @@ def deploy(args, state):
         write(frozen / 'validation.json', report)
         consumers = [runner_input_path(item) for item in read(state / 'runtime-input-consumers.json', [])] if args.kind == 'runtime' else []
         runtime_inputs = freeze_runtime_inputs(candidate, variables, frozen) if consumers else None
+        access_bindings = prepare_access_runner_inputs(candidate, variables, frozen, consumers) if access else []
         lease = {'batch': args.batch, 'kind': args.kind, 'artifact': str(target), 'sha256': sha, 'pid': os.getpid(), 'token': secrets.token_hex(32)}
         if args.kind == 'runtime':
             lease['migration_sources'] = freeze_migration_sources(candidate, frozen)
@@ -690,6 +762,7 @@ def deploy(args, state):
                 for consumer in consumers:
                     write(runner_input_path(consumer), runtime_inputs)
                 write(state / 'runtime-inputs.json', runtime_inputs)
+            for access_path, record in access_bindings: write(access_path, record)
             if access:
                 write(state / 'deployed-access.json', dict(access, batch=args.batch, revision=candidate['revision']))
             candidate['status'] = 'deployed'
@@ -775,6 +848,7 @@ def recover_runtime(args,state):
             write(state/'deployed.json',dict(revision=candidate['revision'],repo=candidate['repo'],
                 batch=batch,kind='runtime',sha256=candidate['sha256'],recovery_of=args.batch))
             if access_recovery:
+                restore_access_runner_inputs(state / access['batch'])
                 write(state/'deployed-access.json', dict(sha256=access_recovery['baseline_sha256'], revision=candidate['revision'], batch=batch, recovery_of=access['batch']))
                 (state/'access-retention.json').unlink(missing_ok=True)
             recovered['status']='deployed'

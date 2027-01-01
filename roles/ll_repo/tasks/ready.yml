@@ -1,9 +1,24 @@
+- name: Read the installed listener protocol without exporting operator settings
+  ansible.builtin.slurp:
+    src: "{{ pharos_native_runtime_conf | default('/etc/pharos/pharos.conf') }}"
+  register: pharos_rollout_listener_config
+  no_log: true
+
+- name: Select verified TLS only when the installed listener enables it
+  ansible.builtin.set_fact:
+    pharos_rollout_listener_origin: >-
+      {{ ('https://' ~ (pharos_domain | default(fqdn | default('localhost'))))
+         if ((pharos_rollout_listener_config.content | b64decode).splitlines()
+             | select('match', '^\s*listener_tls_(certificate|private_key)=.+') | list | length > 0)
+         else 'http://localhost' }}
+  no_log: true
+
 - name: Wait for the Pharos runtime readiness socket
   ansible.builtin.uri:
-    url: http://localhost/ready
+    url: "{{ pharos_rollout_listener_origin }}/ready"
     unix_socket: "{{ pharos_socket_path | default('/run/pharos/pharos.sock') }}"
     headers:
-      Host: "{{ fqdn | default('localhost') }}"
+      Host: "{{ (pharos_rollout_listener_origin | urlsplit('hostname')) if pharos_rollout_listener_origin.startswith('https://') else fqdn | default('localhost') }}"
     return_content: true
     timeout: 3
   register: pharos_rollout_ready
@@ -15,10 +30,10 @@
 
 - name: Verify all mounted Pharos apps are healthy before rotating backups
   ansible.builtin.uri:
-    url: http://localhost/health
+    url: "{{ pharos_rollout_listener_origin }}/health"
     unix_socket: "{{ pharos_socket_path | default('/run/pharos/pharos.sock') }}"
     headers:
-      Host: "{{ fqdn | default('localhost') }}"
+      Host: "{{ (pharos_rollout_listener_origin | urlsplit('hostname')) if pharos_rollout_listener_origin.startswith('https://') else fqdn | default('localhost') }}"
     return_content: true
     timeout: 3
   register: pharos_rollout_health
