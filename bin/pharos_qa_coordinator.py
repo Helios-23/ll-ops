@@ -667,6 +667,9 @@ def recover_runtime(args,state):
         if git(ops,'branch','--show-current')!='main' or current(ops)!=git(ops,'rev-parse','HEAD'):
             raise ValueError('Recovery requires clean, pushed ops main.')
         candidate,variables=retained_recovery(state,args.batch)
+        binary_sha=read(state/args.batch/'validation.json',{}).get('binary_sha256','')
+        if args.resume and not re.fullmatch('[a-f0-9]{64}',binary_sha):
+            raise ValueError('Resuming recovery requires the previously validated installed binary checksum.')
         configurations=read(Path(args.vars),{}).get('configurations',[])
         expected={'/etc/pharos/pharos.conf',
                   '/var/lib/pharos/qa-cutover-122027ae/operator/ucal.conf',
@@ -684,6 +687,7 @@ def recover_runtime(args,state):
             pharos_application_hosts={},pharos_native_upstream_scheme='http',pharos_use_socket=True,
             pharos_deploy_configure_smtp=False,pharos_deploy_preserve_existing_apps=True,
             pharos_recovery_configs=configurations,
+            pharos_recovery_resume=args.resume,pharos_recovery_binary_sha256=binary_sha,
             pharos_deploy_native_artifact_root=str((state/args.batch/'runtime-inputs').resolve()))
         write(frozen/'vars.json',variables)
         write(frozen/'validation.json',read(state/args.batch/'validation.json'))
@@ -961,6 +965,7 @@ def main():
     sub=commands.add_parser('recover-runtime',help='Restore an exact retained successful runtime after an outage.')
     sub.add_argument('--batch',required=True);sub.add_argument('--vars',required=True)
     sub.add_argument('--ansible',default='ansible-playbook')
+    sub.add_argument('--resume',action='store_true',help='Activate an already installed, checksum-matched retained binary without reinstalling it.')
     sub=commands.add_parser('deploy-collectors')
     sub.add_argument('--defer-template', action='append', default=[],
                      help='Keep an individual pending non-Proof HTML template outside the frozen collector toolkit.')

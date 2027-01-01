@@ -31,13 +31,41 @@
     src: "{{ item.backup }}"
     dest: "{{ item.destination }}"
     remote_src: true
-    mode: preserve
+    owner: root
+    group: pharos
+    mode: '0640'
   loop: "{{ pharos_recovery_configs }}"
   no_log: true
 
 - name: Restore the previously validated runtime with existing apps preserved
   ansible.builtin.import_role:
     name: pharos_deploy
+  when: not (pharos_recovery_resume | default(false) | bool)
+
+- name: Resume activation only for the exact previously validated installed binary
+  when: pharos_recovery_resume | default(false) | bool
+  block:
+    - name: Measure the installed retained executable
+      ansible.builtin.stat:
+        path: /usr/bin/pharos
+        follow: false
+        checksum_algorithm: sha256
+      register: pharos_recovery_binary
+    - name: Require the retained executable before resuming recovery
+      ansible.builtin.assert:
+        that:
+          - pharos_recovery_binary.stat.isreg | default(false)
+          - pharos_recovery_binary.stat.checksum == pharos_recovery_binary_sha256
+    - name: Restart the retained runtime with its restored readable configuration
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: restarted
+        daemon_reload: true
+      loop: [pharos.service, pharos-ha.service]
+    - name: Require retained runtime readiness before restoring public routing
+      ansible.builtin.import_role:
+        name: ll_repo
+        tasks_from: ready.yml
 
 - name: Restore the original host gateway using the retained private HTTP socket
   ansible.builtin.template:
