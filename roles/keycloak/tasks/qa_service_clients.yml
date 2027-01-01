@@ -65,7 +65,7 @@
 
 - name: Bind the exact client registration inventory and protected credential bytes
   ansible.builtin.set_fact:
-    qa_service_plan_sha256: "{{ [qa_service_clients.results | map(attribute='json') | list, pharos_access_environment, 'pharos-access', 'pharos-provisioner', 60] | to_json(sort_keys=true) | hash('sha256') }}"
+    qa_service_plan_sha256: "{{ [qa_service_clients.results | map(attribute='json') | list, pharos_access_environment, 'pharos-access', 'pharos-provisioner', 60, 'distinct-audience-mappers'] | to_json(sort_keys=true) | hash('sha256') }}"
   no_log: true
 
 - name: Report the scoped service-client plan
@@ -147,7 +147,7 @@
           - item.json.active | default(false) | bool
           - item.json.iss == 'https://auth.llight.io/realms/pharos-access-qa'
           - item.json.client_id == item.item.item.key
-          - "item.json.aud == 'pharos-access' or ('pharos-access' in item.json.aud)"
+          - "item.json.aud == 'pharos-access' or (item.json.aud is sequence and item.json.aud is not string and 'pharos-access' in item.json.aud)"
           - item.json.token_type | lower == 'bearer'
           - (item.json.exp | int) - (item.json.iat | int) in range(1, 61)
       loop: "{{ qa_service_introspection.results }}"

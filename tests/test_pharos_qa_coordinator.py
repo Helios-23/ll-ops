@@ -67,7 +67,7 @@ class CoordinatorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.freeze_access_prerequisite(variables,dict(access_prerequisite=receipt),candidate,frozen,self.state)
         self.state.mkdir(exist_ok=True)
-        c.write(self.state/'deployed-keycloak-service-clients.json',dict(status='verified'))
+        c.write(self.state/'deployed-keycloak-service-clients.json',dict(status='verified',introspection_verified=True))
         invalid=dict(receipt,proof_callback_status=400)
         with self.assertRaises(ValueError):
             c.freeze_access_prerequisite(variables,dict(access_prerequisite=invalid),candidate,frozen,self.state)

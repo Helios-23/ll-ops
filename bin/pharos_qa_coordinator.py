@@ -438,7 +438,7 @@ def deploy_keycloak(args, state):
             subprocess.run(command + ['@' + str(artifact)], cwd=ops, env=environment, check=True)
             result = dict(batch=batch, revision=revision, plan_sha256=args.apply, status='verified')
             if signing_only:result.update(scope='issuer-signing-key',rsa_bits=4096)
-            if service_only:result.update(scope='access-service-clients')
+            if service_only:result.update(scope='access-service-clients',introspection_verified=True)
             if 'keycloak_qa_audit_candidate' in variables:
                 result.update(provider_sha256=variables['keycloak_qa_audit_candidate'],
                               previous_sha256=variables['keycloak_qa_audit_baseline'])
@@ -586,7 +586,7 @@ def freeze_access_prerequisite(variables, report, candidate, frozen, state):
             or receipt.get('proof_callback_status') != 303
             or receipt.get('authenticated_read') is not True
             or not re.fullmatch(r'[a-f0-9]{64}', receipt.get('baseline_sha256', ''))
-            or read(state / 'deployed-keycloak-service-clients.json', {}).get('status') != 'verified'):
+            or read(state / 'deployed-keycloak-service-clients.json', {}).get('introspection_verified') is not True):
         raise ValueError('Access prerequisite requires its exact Linux callback gate and coordinated service clients.')
     target = (frozen / 'pharos_access_service').resolve()
     shutil.copyfile(binary, target)

@@ -50,6 +50,14 @@
           consentRequired: false
           config:
             included.custom.audience: pharos-access
+            access.token.claim: 'true'
+            id.token.claim: 'false'
+            introspection.token.claim: 'true'
+        - name: access-introspection-audience
+          protocol: openid-connect
+          protocolMapper: oidc-audience-mapper
+          consentRequired: false
+          config:
             included.client.audience: pharos-provisioner
             access.token.claim: 'true'
             id.token.claim: 'false'
@@ -93,12 +101,17 @@
       {% if current.get('attributes', {}).get(attribute) != expected %}{% set result.matches = false %}{% endif %}
       {% endfor %}
       {% elif key == 'protocolMappers' %}
-      {% if current.get(key, []) | length != 1 %}{% set result.matches = false %}
+      {% if current.get(key, []) | length != value | length %}{% set result.matches = false %}
+      {% endif %}
+      {% for mapper in value %}
+      {% set actual = current.get(key, []) | selectattr('name', 'equalto', mapper.name) | list %}
+      {% if actual | length != 1 %}{% set result.matches = false %}
       {% else %}
-      {% for field, expected in value[0].items() %}
-      {% if current[key][0].get(field) != expected %}{% set result.matches = false %}{% endif %}
+      {% for field, expected in mapper.items() %}
+      {% if actual[0].get(field) != expected %}{% set result.matches = false %}{% endif %}
       {% endfor %}
       {% endif %}
+      {% endfor %}
       {% elif current.get(key) != value %}{% set result.matches = false %}
       {% endif %}
       {% endfor %}
