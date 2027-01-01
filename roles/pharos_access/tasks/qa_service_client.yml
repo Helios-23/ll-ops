@@ -50,6 +50,7 @@
           consentRequired: false
           config:
             included.custom.audience: pharos-access
+            included.client.audience: pharos-provisioner
             access.token.claim: 'true'
             id.token.claim: 'false'
             introspection.token.claim: 'true'
