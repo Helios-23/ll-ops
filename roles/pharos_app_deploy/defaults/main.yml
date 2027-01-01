@@ -69,6 +69,9 @@ dist_clean: ""
 pharos_app_deploy_proof_iam_enabled: true
 pharos_app_deploy_proof_iam_issuer: https://auth.llight.io/realms/pharos-access-qa
 pharos_app_deploy_proof_iam_client: pharos
+# Preserve the existing authorization namespace when browser hostnames change.
+# Actual OAuth callbacks use application_hosts; this is the retained IAM custody origin.
+pharos_app_deploy_proof_iam_authority_origin: ""
 pharos_app_deploy_proof_login_theme: ""
 pharos_app_deploy_proof_iam_reviewers: []
 pharos_app_deploy_proof_iam_reviewer_groups: [proof_review]

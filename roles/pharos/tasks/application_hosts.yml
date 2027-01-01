@@ -77,13 +77,13 @@
         name: pharos_app_deploy
         tasks_from: proof_iam_callbacks.yml
 
-    - name: Bind Proof control and browser callback origins to the selected host
+    - name: Bind Proof browser origin while retaining the IAM authorization namespace
       ansible.builtin.lineinfile:
         path: "{{ item.0 }}"
         regexp: "^{{ item.1 }}="
         line: "{{ item.1 }}=https://{{ pharos_application_hosts.proof_spa.name }}"
         create: false
         backup: true
-      loop: "{{ pharos_application_proof_configs | product(['review_control_origin', 'keycloak_callback_origin']) | list }}"
+      loop: "{{ pharos_application_proof_configs | product(['review_control_origin']) | list }}"
       no_log: true
       notify: "{{ [] if pharos_application_hosts | length > 0 else ['Apply verified native upstream'] }}"

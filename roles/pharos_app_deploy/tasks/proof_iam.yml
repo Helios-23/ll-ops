@@ -4,6 +4,7 @@
       - pharos_app_deploy_proof_iam_issuer == 'https://auth.llight.io/realms/pharos-access-qa'
       - pharos_app_deploy_proof_iam_client == 'pharos'
       - pharos_app_deploy_proof_effective_origin is match('^https://[A-Za-z0-9.-]+$')
+      - pharos_app_deploy_proof_iam_authority_origin == '' or pharos_app_deploy_proof_iam_authority_origin is match('^https://[A-Za-z0-9.-]+$')
 
 - name: Authenticate the existing central Keycloak administrator privately
   ansible.builtin.include_tasks: proof_iam_auth.yml
@@ -186,7 +187,10 @@
     - key: keycloak_client_id
       value: "{{ pharos_app_deploy_proof_iam_client }}"
     - key: keycloak_callback_origin
-      value: "{{ pharos_app_deploy_proof_effective_origin }}"
+      value: >-
+        {{ pharos_app_deploy_proof_iam_authority_origin or
+           ((proof_iam_host_config.content | b64decode | regex_findall('(?m)^keycloak_callback_origin=(.*)$')
+             | first | default('', true)) or pharos_app_deploy_proof_effective_origin) }}
     - key: review_keycloak_provisioner_client_id
       value: pharos-provisioner
     - key: review_keycloak_provisioner_secret_env
