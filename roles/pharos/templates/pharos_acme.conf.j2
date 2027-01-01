@@ -1,0 +1,11 @@
+# Temporary HTTP-only admission for newly configured certificate names.
+server {
+    listen 80;
+    server_name {{ pharos_certbot_domains | join(' ') }};
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+    location / { return 404; }
+}

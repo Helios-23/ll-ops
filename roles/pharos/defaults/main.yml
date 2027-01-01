@@ -24,7 +24,7 @@ pharos_error_log: "/var/log/nginx/pharos.error.log"
 pharos_proof_startup_compression: false
 pharos_certbot_email: "{{ admin_email | default('helios23@gmail.com') }}"
 pharos_auth_gateway_enabled: false
-pharos_auth_gateway_host: "{{ pharos_domain }}"
+pharos_auth_gateway_host: "{{ pharos_application_hosts.get('proof_spa', {}).get('name', pharos_domain) }}"
 pharos_auth_gateway_origin: "https://{{ pharos_auth_gateway_host }}"
 pharos_auth_gateway_issuer: https://auth.llight.io
 pharos_auth_gateway_upstream: https://127.0.0.1:8443

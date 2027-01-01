@@ -72,6 +72,22 @@ class DocumentationPolicyTests(unittest.TestCase):
         self.assertIsNotNone(fallback)
         return fallback[1]
 
+    def test_declared_application_hosts_keep_only_their_mount_and_redirect_legacy_mounts(self):
+        import json
+        hosts = json.loads((Path(__file__).resolve().parents[1] / 'group_vars/qa_web/application_hosts.json').read_text())['pharos_application_hosts']
+        settings = dict(self.settings, pharos_application_hosts=hosts,
+                        pharos_vhost_domains=self.settings['domain_list'] + list(hosts.values()))
+        config = self.template.render(**settings)
+        for app in hosts.values():
+            block = config.split('server_name ' + app['name'] + ';', 1)[1].split('\nserver {', 1)[0]
+            self.assertIn('location / { return 404; }', block)
+            self.assertIn('location ' + app['root_url'] + ' {', block)
+            self.assertIn('proxy_pass https://pharos_app;', block)
+        legacy = config.split('server_name pharos.example.test;', 1)[1].split('\nserver {', 1)[0]
+        for app in hosts.values():
+            self.assertIn('location ~ ^' + app['root_url'][:-1] + '(?:/|$)', legacy)
+            self.assertIn('return 308 https://' + app['name'] + '$request_uri;', legacy)
+
     def test_ordinary_documentation_restricts_executable_scripts(self):
         policy = self.mapped_policy('$pharos_docs_script_policy', '/dev_docs/')
         self.assertEqual(policy, "script-src 'self'; script-src-attr 'none'; object-src 'none'; base-uri 'none'")

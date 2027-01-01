@@ -467,6 +467,48 @@ def verify_login_archive(artifact, app_id, report, state, variables):
             raise ValueError('The session migration must add the nullable login deadline.')
 
 
+def hostname_plan(ops, variables, report, frozen):
+    """Freeze only the approved four-host DNS plan for a source-bound runtime cutover."""
+    enabled = variables.get('pharos_qa_configure_application_hosts', False)
+    if type(enabled) is not bool:
+        raise ValueError('Hostname cutover must be an explicit boolean selection.')
+    if not enabled:
+        return None
+    if report.get('status') != 'pass':
+        raise ValueError('Hostname cutover requires the completed local green gate.')
+    clean(ops)
+    revision = git(ops, 'rev-parse', 'HEAD')
+    if git(ops, 'branch', '--show-current') != 'main' or report.get('ops_revision') != revision or current(ops) != revision:
+        raise ValueError('Hostname cutover requires the locally validated, clean and pushed ops main revision.')
+    plan = Path(variables.get('pharos_qa_application_dns_plan', '')).resolve()
+    if not plan.is_file() or report.get('dns_plan_sha256') != digest(plan):
+        raise ValueError('Hostname cutover requires the exact reviewed DNS plan checksum.')
+    terraform = shutil.which('terraform')
+    if not terraform:
+        raise ValueError('The existing local Terraform executable is required.')
+    document = json.loads(subprocess.run([terraform, '-chdir=tf', 'show', '-json', str(plan)],
+                         cwd=ops, check=True, capture_output=True, text=True).stdout)
+    changes = [row for row in document.get('resource_changes', []) if row.get('address') == 'spaceship_dns_records.root']
+    if len(changes) != 1:
+        raise ValueError('Expected the existing DNS zone in the saved plan.')
+    records = changes[0]['change']['before']['records']
+    addresses = {row['address'] for row in records if row['type'] == 'A' and row['name'] == 'pharos'}
+    if len(addresses) != 1:
+        raise ValueError('Expected the existing Pharos address without changing it.')
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('application_dns_guard', ops / 'bin/check_keycloak_dns_plan.py')
+    guard_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard_module)
+    preserved = guard_module.check_application_hosts(document, addresses.pop())
+    target = (frozen / 'application-dns.tfplan').resolve()
+    shutil.copyfile(plan, target)
+    target.chmod(0o400)
+    if digest(target) != report['dns_plan_sha256']:
+        raise ValueError('Frozen hostname plan checksum mismatch.')
+    return dict(terraform=terraform, plan=str(target), preserved_records=preserved,
+                plan_sha256=report['dns_plan_sha256'], ops_revision=revision)
+
+
 def deploy(args, state):
     """Freeze the exact QA artifact and record either validation or an explicit owner waiver."""
     with locked(state):
@@ -510,6 +552,19 @@ def deploy(args, state):
         if args.kind == 'app':
             variables['pharos_app_deploy_prepared_archive_sha256'] = sha
             variables['pharos_app_deploy_repo_dir'] = candidate['repo']
+        ops = Path(args.ops).resolve()
+        if variables.get('pharos_qa_configure_application_hosts') and args.kind != 'runtime':
+            raise ValueError('Hostname cutover requires the validated native runtime lane.')
+        if variables.get('pharos_qa_configure_application_hosts'):
+            declaration = ops / 'group_vars/qa_web/application_hosts.json'
+            mirrored = Path(candidate['repo']) / 'data/proof/qa-application-hosts.json'
+            if (not mirrored.is_file() or digest(mirrored) != digest(declaration)
+                    or report.get('application_hosts_sha256') != digest(declaration)):
+                raise ValueError('Runtime collector hosts must match the validated Terraform and Ansible declaration.')
+        dns = hostname_plan(ops, variables, report, frozen)
+        if dns:
+            variables['pharos_qa_application_dns_plan'] = dns['plan']
+            write(frozen / 'application-dns.json', dns)
         vars_path = frozen / 'vars.json'
         write(vars_path, variables)
         write(frozen / 'validation.json', report)
@@ -526,6 +581,11 @@ def deploy(args, state):
         ops = Path(args.ops).resolve()
         environment = dict(os.environ, PHAROS_QA_COORDINATOR_LEASE=lease['token'], PHAROS_QA_COORDINATOR_STATE=str(state))
         try:
+            if dns:
+                dns_environment = dict(environment, GOOGLE_APPLICATION_CREDENTIALS=str(ops / 'keys/tf/terraform-key.json'))
+                subprocess.run([dns['terraform'], '-chdir=tf', 'apply', '-input=false', dns['plan']],
+                               cwd=ops, env=dns_environment, check=True, umask=0o077)
+                write(frozen / 'application-dns-applied.json', dict(dns, applied_at=time.time()))
             subprocess.run([args.ansible, 'deploy.yml', '-l', 'web0', '-t', 'pharos_app' if args.kind == 'app' else 'pharos_runtime', '--extra-vars', '@' + str(vars_path)], cwd=ops, env=environment, check=True)
             if runtime_inputs is not None:
                 for consumer in consumers:

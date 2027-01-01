@@ -19,6 +19,9 @@ map $upstream_http_content_security_policy $pharos_csp_fallback {
 # and upstream failures. Explicit upstream policies retain their own bindings.
 map "$host:$upstream_http_content_security_policy" $pharos_shared_csp {
     "{{ pharos_domain }}:" "object-src 'none'; base-uri 'none'; script-src 'self'";
+{% for application in (pharos_application_hosts | default({})).values() if application.name != pharos_domain %}
+    "{{ application.name }}:" "object-src 'none'; base-uri 'none'; script-src 'self'";
+{% endfor %}
     default "";
 }
 # Ordinary documentation uses scripts from its own origin. Rustdoc output
@@ -60,7 +63,9 @@ server {
     }
 }
 
+{% set application_domains = pharos_application_hosts | default({}) %}
 {% for domain in configured_domains %}
+{% set owned_apps = application_domains.values() | selectattr('name', 'equalto', domain.name) | list %}
 {% set pharos_hsts = "max-age=31536000" if domain.name == pharos_domain else "max-age=86400" %}
 server {
     listen 443 ssl http2;
@@ -118,11 +123,21 @@ server {
 
 {% if pharos_auth_gateway_enabled and domain.name == pharos_auth_gateway_host %}
 {% include 'pharos_auth_gateway.conf.j2' %}
-{% elif pharos_auth_gateway_enabled %}
+{% elif pharos_auth_gateway_enabled and 'proof_spa' not in application_domains %}
     location ~ ^/proof(?:/|$) { return 404; }
 {% endif %}
 
-    location / {
+{% if owned_apps %}
+    # An app host never dispatches a different app's mount.
+    location / { return 404; }
+{% else %}
+{% for application in application_domains.values() %}
+    location ~ ^{{ application.root_url[:-1] }}(?:/|$) {
+        return 308 https://{{ application.name }}$request_uri;
+    }
+{% endfor %}
+{% endif %}
+    location {{ owned_apps[0].root_url if owned_apps else '/' }} {
         # nginx does not inherit add_header when this location sets its own headers.
         proxy_hide_header Strict-Transport-Security;
         add_header Strict-Transport-Security "{{ pharos_hsts }}" always;
@@ -151,7 +166,7 @@ server {
         proxy_read_timeout 600s;
         proxy_connect_timeout 600s;
         proxy_send_timeout 600s;
-{% if pharos_proof_startup_compression | default(false) and domain.name == pharos_domain %}
+{% if pharos_proof_startup_compression | default(false) and domain.name == pharos_auth_gateway_host %}
 
         # These authenticated reads serve saved records and evidence.
         location ~ "^/proof/__review/(?:(?:project-runs|project-documents|finding-reviews)/[a-f0-9]{64}|project-finding-packets/[a-f0-9]{64}/[a-f0-9]{64}(?:,[a-f0-9]{64}){0,3}|reports/[a-f0-9]{64}/(?:report[.]json|dependency-warnings[.]json))$" {

@@ -1,108 +1,216 @@
-- name: Require bounded application hostname and mount declarations
-  ansible.builtin.assert:
-    that:
-      - item.value.name is match('^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)+$')
-      - item.value.root_url is match('^/[a-z0-9][a-z0-9_-]*/$')
-      - (pharos_application_hosts.values() | map(attribute='name') | list | unique | length) == (pharos_application_hosts | length)
-      - ((domain_list | selectattr('name', 'equalto', item.value.name) | map(attribute='root_url') | list) | difference([item.value.root_url]) | length) == 0
-    fail_msg: Application DNS hosts must be distinct and preserve their declared app mount.
-  loop: "{{ pharos_application_hosts | dict2items }}"
-  tags:
-    - pharos_domains
-    - pharos_nginx
-
-- name: Check which Pharos TLS certificates already exist per configured domain
-  stat:
-    path: /etc/letsencrypt/live/{{ item.name }}/fullchain.pem
-  loop: "{{ pharos_vhost_domains }}"
-  register: pharos_certbot_cert_results
-  tags: pharos_domains
-
-- name: Collect missing Pharos certificate domains from domain_list
-  set_fact:
-    pharos_certbot_domains: "{{ pharos_certbot_domains | default([]) + [item.item.name] }}"
-  loop: "{{ pharos_certbot_cert_results.results }}"
-  when: not item.stat.exists
-  tags: pharos_domains
-
-- name: Obtain missing Pharos TLS certificates with standalone certbot
-  when: pharos_certbot_domains | default([]) | length > 0
-  tags: pharos_domains
+- name: Configure Pharos listeners and application hosts with bounded recovery
   block:
-    - name: Stop nginx so standalone certbot can bind to port 80
-      systemd:
-        name: nginx
-        state: stopped
-
-    - name: Request Pharos TLS certificate with standalone certbot
-      command:
-        cmd: >-
-          certbot certonly --standalone
-          --non-interactive
-          --agree-tos
-          --email {{ pharos_certbot_email }}
-          -d {{ item }}
-          --keep-until-expiring
-        creates: /etc/letsencrypt/live/{{ item }}/fullchain.pem
-      loop: "{{ pharos_certbot_domains }}"
-      register: pharos_certbot_result
-
-  always:
-    - name: Ensure nginx is started after standalone certbot attempt
-      systemd:
-        name: nginx
-        state: started
-        enabled: true
-
-- name: Prepare verified TLS for the native application upstream
-  ansible.builtin.import_tasks: native_tls.yml
-  tags: pharos_nginx
-
-- name: Pharos nginx vhost
-  tags:
-    - pharos_nginx
-  block:
-    - name: Validate the same-domain authentication gateway boundary
+    - name: Require bounded application hostname and mount declarations
       ansible.builtin.assert:
         that:
-          - pharos_auth_gateway_host == pharos_domain
-          - pharos_auth_gateway_host is match('^[a-z0-9][a-z0-9.-]+$')
-          - pharos_auth_gateway_origin == 'https://' ~ pharos_auth_gateway_host
-          - pharos_auth_gateway_issuer is match('^https://[a-z0-9][a-z0-9.-]+$')
-          - pharos_auth_gateway_upstream is match('^https://127[.]0[.]0[.]1:[0-9]+$')
-          - pharos_auth_gateway_realm is match('^[a-zA-Z0-9_-]+$')
-          - pharos_auth_gateway_prefix == '/proof/identity'
-        fail_msg: Authentication gateway settings must name the trusted HTTPS host and realm.
-      when: pharos_auth_gateway_enabled
+          - item.key is match('^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$')
+          - item.value.name is match('^(?=.{1,253}$)[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)+$')
+          - item.value.root_url is match('^/[a-z0-9][a-z0-9_-]*/$')
+          - (pharos_application_hosts.values() | map(attribute='name') | list | unique | length) == (pharos_application_hosts | length)
+          - ((domain_list | selectattr('name', 'equalto', item.value.name) | map(attribute='root_url') | list) | difference([item.value.root_url]) | length) == 0
+        fail_msg: Application DNS hosts must be distinct and preserve their declared app mount.
+      loop: "{{ pharos_application_hosts | dict2items }}"
+      tags:
+        - pharos_domains
+        - pharos_nginx
 
-    - name: Deploy nginx reverse proxy config for Pharos with TLS
-      template:
-        src: pharos_nginx.conf.j2
+    - name: Check which Pharos TLS certificates already exist per configured domain
+      stat:
+        path: /etc/letsencrypt/live/{{ item.name }}/fullchain.pem
+      loop: "{{ pharos_vhost_domains }}"
+      register: pharos_certbot_cert_results
+      tags: pharos_domains
+
+    - name: Collect missing Pharos certificate domains from domain_list
+      set_fact:
+        pharos_certbot_domains: "{{ pharos_certbot_domains | default([]) + [item.item.name] }}"
+      loop: "{{ pharos_certbot_cert_results.results }}"
+      when: not item.stat.exists
+      tags: pharos_domains
+
+    - name: Obtain missing Pharos TLS certificates without stopping existing listeners
+      when: pharos_certbot_domains | default([]) | length > 0
+      tags: pharos_domains
+      block:
+        - name: Create the shared certificate challenge webroot
+          ansible.builtin.file:
+            path: /var/www/certbot/.well-known/acme-challenge
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Admit only new certificate challenge names over HTTP
+          ansible.builtin.template:
+            src: pharos_acme.conf.j2
+            dest: /etc/nginx/conf.d/pharos-application-acme.conf
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Validate the temporary HTTP challenge listener
+          ansible.builtin.command: nginx -t
+          changed_when: false
+
+        - name: Reload nginx with the bounded certificate challenge listener
+          ansible.builtin.systemd_service:
+            name: nginx
+            state: reloaded
+
+        - name: Request missing certificates through the HTTP challenge webroot
+          ansible.builtin.command:
+            argv:
+              - certbot
+              - certonly
+              - --webroot
+              - --webroot-path
+              - /var/www/certbot
+              - --non-interactive
+              - --agree-tos
+              - --email
+              - "{{ pharos_certbot_email }}"
+              - -d
+              - "{{ item }}"
+              - --keep-until-expiring
+            creates: /etc/letsencrypt/live/{{ item }}/fullchain.pem
+          loop: "{{ pharos_certbot_domains }}"
+
+    - name: Configure the selected application origins before proxy cutover
+      ansible.builtin.import_tasks: application_hosts.yml
+      when: pharos_application_hosts | length > 0
+      tags: pharos_nginx
+
+    - name: Prepare verified TLS for the native application upstream
+      ansible.builtin.import_tasks: native_tls.yml
+      tags: pharos_nginx
+
+    - name: Pharos nginx vhost
+      tags:
+        - pharos_nginx
+      block:
+        - name: Validate the same-domain authentication gateway boundary
+          ansible.builtin.assert:
+            that:
+              - pharos_auth_gateway_host == pharos_application_hosts.get('proof_spa', {}).get('name', pharos_domain)
+              - pharos_auth_gateway_host is match('^[a-z0-9][a-z0-9.-]+$')
+              - pharos_auth_gateway_origin == 'https://' ~ pharos_auth_gateway_host
+              - pharos_auth_gateway_issuer is match('^https://[a-z0-9][a-z0-9.-]+$')
+              - pharos_auth_gateway_upstream is match('^https://127[.]0[.]0[.]1:[0-9]+$')
+              - pharos_auth_gateway_realm is match('^[a-zA-Z0-9_-]+$')
+              - pharos_auth_gateway_prefix == '/proof/identity'
+            fail_msg: Authentication gateway settings must name the trusted HTTPS host and realm.
+          when: pharos_auth_gateway_enabled
+
+        - name: Inspect the existing Pharos vhost before changing its hostname routes
+          ansible.builtin.stat:
+            path: '/etc/nginx/sites-available/{{ pharos_domain }}.conf'
+            follow: false
+          register: pharos_application_existing_vhost
+
+        - name: Retain the current vhost for bounded cutover recovery
+          ansible.builtin.slurp:
+            src: '/etc/nginx/sites-available/{{ pharos_domain }}.conf'
+          register: pharos_application_original_vhost
+          when: pharos_application_existing_vhost.stat.isreg | default(false)
+
+        - name: Deploy nginx reverse proxy config for Pharos with TLS
+          template:
+            src: pharos_nginx.conf.j2
+            dest: '/etc/nginx/sites-available/{{ pharos_domain }}.conf'
+            owner: root
+            group: root
+            mode: "0644"
+          notify: "{{ [] if pharos_application_hosts | length > 0 else ['Apply verified native upstream', 'Reload nginx'] }}"
+
+        - name: Enable nginx Pharos site
+          file:
+            src: /etc/nginx/sites-available/{{ pharos_domain }}.conf
+            dest: /etc/nginx/sites-enabled/{{ pharos_domain }}.conf
+            state: link
+          notify: "{{ [] if pharos_application_hosts | length > 0 else ['Apply verified native upstream', 'Reload nginx'] }}"
+
+        - name: Retire the temporary challenge listener after installing all application vhosts
+          ansible.builtin.file:
+            path: /etc/nginx/conf.d/pharos-application-acme.conf
+            state: absent
+          notify: "{{ [] if pharos_application_hosts | length > 0 else ['Reload nginx'] }}"
+
+        - name: Test nginx configuration
+          command: nginx -t
+          changed_when: false
+
+    - name: Activate the native hostname policy inside the recoverable cutover
+      ansible.builtin.systemd_service:
+        name: pharos
+        state: restarted
+      when: pharos_application_hosts | length > 0
+      tags: pharos_nginx
+
+    - name: Require verified native TLS before loading the app host routes
+      ansible.builtin.command:
+        argv: "{{ ['/usr/bin/curl','--fail','--silent','--show-error','--proto','=https','--tlsv1.2'] + (['--unix-socket',pharos_socket_path] if pharos_use_socket else ['--connect-to',pharos_domain ~ ':443:' ~ pharos_service_host ~ ':' ~ pharos_service_port | string]) + ['https://' ~ pharos_domain ~ '/health','--output','/dev/null'] }}"
+      changed_when: false
+      when: pharos_application_hosts | length > 0
+      tags: pharos_nginx
+
+    - name: Load the validated application host routes
+      ansible.builtin.systemd_service:
+        name: nginx
+        state: reloaded
+      when: pharos_application_hosts | length > 0
+      tags: pharos_nginx
+
+    - name: Require each configured application entry point over verified public TLS
+      ansible.builtin.uri:
+        url: "https://{{ item.name }}{{ item.root_url }}"
+        follow_redirects: none
+        status_code: [200, 301, 302, 303, 307, 308]
+        timeout: 15
+      loop: "{{ pharos_application_hosts.values() | list }}"
+      when: pharos_application_hosts | length > 0
+      tags: pharos_nginx
+
+    - name: Set up certbot auto-renewal cron job for Pharos
+      cron:
+        name: "certbot auto-renew pharos"
+        job: "certbot renew --quiet --deploy-hook /usr/local/sbin/pharos-renew-listener-tls"
+        minute: "15"
+        hour: "3"
+        state: present
+  rescue:
+    - name: Restore the original application hostname configurations after a failed cutover
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ item.source }}"
+      loop: "{{ pharos_application_original_configs.results | default([]) }}"
+      no_log: true
+
+    - name: Restore the previous Pharos vhost after a failed cutover
+      ansible.builtin.copy:
+        content: "{{ pharos_application_original_vhost.content | b64decode }}"
         dest: '/etc/nginx/sites-available/{{ pharos_domain }}.conf'
         owner: root
         group: root
-        mode: "0644"
-      notify:
-        - Apply verified native upstream
-        - Reload nginx
+        mode: '0644'
+      when: pharos_application_original_vhost.content is defined
 
-    - name: Enable nginx Pharos site
-      file:
-        src: /etc/nginx/sites-available/{{ pharos_domain }}.conf
-        dest: /etc/nginx/sites-enabled/{{ pharos_domain }}.conf
-        state: link
-      notify:
-        - Apply verified native upstream
-        - Reload nginx
+    - name: Restore native service configuration after an attempted hostname change
+      ansible.builtin.systemd_service:
+        name: pharos
+        state: restarted
+      when: pharos_application_original_configs.results is defined
 
-    - name: Test nginx configuration
-      command: nginx -t
+    - name: Validate restored nginx configuration
+      ansible.builtin.command: nginx -t
       changed_when: false
+      when: pharos_application_original_vhost.content is defined
 
-- name: Set up certbot auto-renewal cron job for Pharos
-  cron:
-    name: "certbot auto-renew pharos"
-    job: "certbot renew --quiet --deploy-hook /usr/local/sbin/pharos-renew-listener-tls"
-    minute: "15"
-    hour: "3"
-    state: present
+    - name: Reload the restored Pharos routes
+      ansible.builtin.systemd_service:
+        name: nginx
+        state: reloaded
+      when: pharos_application_original_vhost.content is defined
+
+    - name: Report the hostname cutover failure without promoting it
+      ansible.builtin.fail:
+        msg: Hostname cutover failed. Retained host configuration and vhost contents were restored where changes had begun.

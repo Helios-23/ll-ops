@@ -59,6 +59,31 @@ class CoordinatorTests(unittest.TestCase):
         c.write(validation, {'status': 'pass', 'source_revision': batch['revision'], 'archive_sha256': c.digest(artifact)})
         return SimpleNamespace(batch=batch['batch'], kind='app', vars=str(variables), validation=str(validation), ops=str(ROOT), ansible='ansible-playbook')
 
+    def test_hostname_cutover_binds_the_saved_plan_and_ops_revision(self):
+        stage = self.root / 'hostnames'
+        stage.mkdir()
+        plan = stage / 'saved.tfplan'
+        plan.write_bytes(b'local saved plan')
+        revision = 'a' * 40
+        variables = dict(pharos_qa_configure_application_hosts=True, pharos_qa_application_dns_plan=str(plan))
+        report = dict(status='pass', ops_revision=revision, dns_plan_sha256=c.digest(plan))
+        old = [dict(type='A', name='pharos', address='192.0.2.4', ttl=3600)]
+        new = old + [dict(type='A', name=name, address='192.0.2.4', ttl=3600)
+                     for name in ('proof', 'architect', 'ucal', 'beacon-beats')]
+        document = dict(resource_changes=[dict(mode='managed', address='spaceship_dns_records.root',
+            change=dict(actions=['update'], before=dict(domain='llight.io', records=old),
+                        after=dict(domain='llight.io', records=new)))])
+        with patch.object(c, 'clean'), patch.object(c, 'current', return_value=revision), \
+             patch.object(c, 'git', side_effect=lambda repo, *args: 'main' if args[0]=='branch' else revision), \
+             patch.object(c.shutil, 'which', return_value='/local/terraform'), \
+             patch.object(c.subprocess, 'run', return_value=SimpleNamespace(stdout=json.dumps(document))):
+            accepted = c.hostname_plan(ROOT, variables, report, stage)
+            self.assertEqual(accepted['preserved_records'], 1)
+            self.assertEqual(Path(accepted['plan']).read_bytes(), plan.read_bytes())
+            for field in ('ops_revision', 'dns_plan_sha256'):
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    c.hostname_plan(ROOT, variables, dict(report, **{field: 'b'*len(report[field])}), stage)
+
     def test_two_independent_chats_consolidate_and_do_not_remove_later_submission(self):
         base = c.git(self.repo, 'rev-parse', 'HEAD')
         first = self.commit('first', 'one')

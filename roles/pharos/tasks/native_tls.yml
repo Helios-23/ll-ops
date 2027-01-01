@@ -44,7 +44,7 @@
     - {name: fullchain.pem, mode: '0644'}
     - {name: privkey.pem, mode: '0640'}
   no_log: true
-  notify: Apply verified native upstream
+  notify: "{{ [] if pharos_application_hosts | length > 0 else ['Apply verified native upstream'] }}"
 
 - name: Enable only the paired host-owned listener TLS inputs
   ansible.builtin.lineinfile:
@@ -57,7 +57,7 @@
     - {name: listener_tls_certificate, file: fullchain.pem}
     - {name: listener_tls_private_key, file: privkey.pem}
   no_log: true
-  notify: Apply verified native upstream
+  notify: "{{ [] if pharos_application_hosts | length > 0 else ['Apply verified native upstream'] }}"
 
 - name: Keep the paired native certificate current through the existing renewal job
   ansible.builtin.template:

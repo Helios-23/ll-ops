@@ -1,0 +1,34 @@
+- name: Locate the existing shared Pharos OIDC client
+  ansible.builtin.uri:
+    url: "{{ pharos_app_deploy_proof_iam_issuer | replace('/realms/', '/admin/realms/') }}/clients?clientId={{ pharos_app_deploy_proof_iam_client }}"
+    headers:
+      Authorization: "Bearer {{ proof_iam_admin.json.access_token }}"
+    return_content: true
+  register: proof_iam_clients
+  no_log: true
+
+- name: Require one existing shared client without recreating identities
+  ansible.builtin.assert:
+    that:
+      - proof_iam_clients.json | length == 1
+      - proof_iam_clients.json[0].publicClient | bool
+      - proof_iam_clients.json[0].standardFlowEnabled | bool
+
+- name: Define exact Proof login and account-setup return targets
+  ansible.builtin.set_fact:
+    proof_iam_required_redirects:
+      - "{{ pharos_app_deploy_proof_effective_origin }}/proof/__pharos/keycloak/callback"
+      - "{{ pharos_app_deploy_proof_effective_origin }}/proof/__pharos/keycloak/login"
+
+- name: Add exact Proof callback and account-setup return targets to the existing client
+  ansible.builtin.uri:
+    url: "{{ pharos_app_deploy_proof_iam_issuer | replace('/realms/', '/admin/realms/') }}/clients/{{ proof_iam_clients.json[0].id }}"
+    method: PUT
+    headers:
+      Authorization: "Bearer {{ proof_iam_admin.json.access_token }}"
+    body_format: json
+    body: "{{ {'redirectUris': (proof_iam_clients.json[0].redirectUris + proof_iam_required_redirects) | unique(case_sensitive=true) | list} }}"
+    status_code: 204
+  when: proof_iam_required_redirects | difference(proof_iam_clients.json[0].redirectUris) | length > 0
+  no_log: true
+

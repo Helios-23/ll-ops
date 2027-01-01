@@ -1,0 +1,89 @@
+- name: Read only host-owned application configuration selectors
+  ansible.builtin.slurp:
+    src: "{{ pharos_native_runtime_conf }}"
+  register: pharos_application_runtime
+  no_log: true
+
+- name: Bind the configured hostnames and selected app configuration paths
+  ansible.builtin.set_fact:
+    pharos_application_hostnames: "{{ dict(pharos_application_hosts.keys() | zip(pharos_application_hosts.values() | map(attribute='name'))) }}"
+    pharos_application_host_configs: >-
+      {{ ([pharos_native_runtime_conf] +
+          ((pharos_application_runtime.content | b64decode).splitlines()
+          | select('match', '^app_runtime_conf[.](' ~ (pharos_application_hosts.keys() | join('|')) ~ ')=/')
+          | map('regex_replace', '^[^=]+=', '') | list)) | unique | list }}
+    pharos_application_proof_configs: >-
+      {{ ([pharos_native_runtime_conf] +
+          ((pharos_application_runtime.content | b64decode).splitlines()
+          | select('match', '^app_runtime_conf[.]proof_spa=/')
+          | map('regex_replace', '^[^=]+=', '') | list)) | unique | list }}
+  no_log: true
+
+- name: Require existing private host configuration within the operator configuration directory
+  ansible.builtin.assert:
+    that:
+      - item.startswith((pharos_native_runtime_conf | dirname) ~ '/')
+      - "'/../' not in item ~ '/'"
+      - "'/./' not in item ~ '/'"
+      - "'//' not in item"
+  loop: "{{ pharos_application_host_configs }}"
+
+- name: Inspect the selected host configuration files without following aliases
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop: "{{ pharos_application_host_configs }}"
+  register: pharos_application_config_metadata
+
+- name: Refuse missing or aliased app configuration files
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - not item.stat.islnk | default(false)
+  loop: "{{ pharos_application_config_metadata.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Retain the original private configuration for cutover recovery
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: "{{ pharos_application_host_configs }}"
+  register: pharos_application_original_configs
+  no_log: true
+
+- name: Persist the same hostname policy in the listener and selected app configurations
+  ansible.builtin.lineinfile:
+    path: "{{ item }}"
+    regexp: '^application_hosts='
+    line: "application_hosts={{ pharos_application_hostnames | to_json }}"
+    create: false
+    backup: true
+  loop: "{{ pharos_application_host_configs }}"
+  no_log: true
+  notify: "{{ [] if pharos_application_hosts | length > 0 else ['Apply verified native upstream'] }}"
+
+- name: Register only the new exact Proof issuer callbacks
+  when: pharos_auth_gateway_enabled and 'proof_spa' in pharos_application_hosts
+  vars:
+    pharos_app_deploy_proof_effective_origin: "https://{{ pharos_application_hosts.proof_spa.name }}"
+  block:
+    - name: Obtain the existing issuer administration credential
+      ansible.builtin.include_role:
+        name: pharos_app_deploy
+        tasks_from: proof_iam_auth.yml
+
+    - name: Reuse the exact callback registration tasks
+      ansible.builtin.include_role:
+        name: pharos_app_deploy
+        tasks_from: proof_iam_callbacks.yml
+
+    - name: Bind Proof control and browser callback origins to the selected host
+      ansible.builtin.lineinfile:
+        path: "{{ item.0 }}"
+        regexp: "^{{ item.1 }}="
+        line: "{{ item.1 }}=https://{{ pharos_application_hosts.proof_spa.name }}"
+        create: false
+        backup: true
+      loop: "{{ pharos_application_proof_configs | product(['review_control_origin', 'keycloak_callback_origin']) | list }}"
+      no_log: true
+      notify: "{{ [] if pharos_application_hosts | length > 0 else ['Apply verified native upstream'] }}"

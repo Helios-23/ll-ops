@@ -24,6 +24,10 @@
             tasks_from: lock.yml
         - ansible.builtin.import_role:
             name: pharos_deploy
+        - name: Apply the coordinated application hostname cutover
+          ansible.builtin.import_role:
+            name: pharos
+          when: pharos_qa_configure_application_hosts | default(false) | bool
       always:
         - ansible.builtin.import_role:
             name: ll_repo
