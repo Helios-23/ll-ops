@@ -505,7 +505,7 @@ def verify_observe_archive(artifact, report, state, variables):
             raise ValueError('Observe prerequisite must add the nullable bounded correlation ID.')
 
 
-def hostname_plan(ops, variables, report, frozen):
+def hostname_plan(ops, variables, report, frozen, source=None):
     """Freeze only the approved four-host DNS plan for a source-bound runtime cutover."""
     enabled = variables.get('pharos_qa_configure_application_hosts', False)
     if type(enabled) is not bool:
@@ -514,6 +514,18 @@ def hostname_plan(ops, variables, report, frozen):
         return None
     if report.get('status') != 'pass':
         raise ValueError('Hostname cutover requires the completed local green gate.')
+    compatibility=report.get('issuer_compatibility',{})
+    if (source is None or compatibility.get('status')!='pass'
+            or compatibility.get('local_login_status')!=303 or compatibility.get('rsa_bits')!=4096):
+        raise ValueError('Hostname cutover requires the native local login entry to admit the actual RSA 4096 QA issuer.')
+    import importlib.util
+    profile_spec=importlib.util.spec_from_file_location('approved_qa_application_hosts',
+        Path(source)/'scripts/security_assurance/qa_application_hosts.py')
+    profile_module=importlib.util.module_from_spec(profile_spec)
+    profile_spec.loader.exec_module(profile_module)
+    published=profile_module.public_signing_profile()
+    if any(compatibility.get(key)!=value for key,value in published.items()):
+        raise ValueError('The QA issuer public keys changed after the actual native compatibility gate.')
     clean(ops)
     revision = git(ops, 'rev-parse', 'HEAD')
     if git(ops, 'branch', '--show-current') != 'main' or report.get('ops_revision') != revision or current(ops) != revision:
@@ -604,7 +616,7 @@ def deploy(args, state):
             if (not mirrored.is_file() or digest(mirrored) != digest(declaration)
                     or report.get('application_hosts_sha256') != digest(declaration)):
                 raise ValueError('Runtime collector hosts must match the validated Terraform and Ansible declaration.')
-        dns = hostname_plan(ops, variables, report, frozen)
+        dns = hostname_plan(ops, variables, report, frozen, Path(candidate['repo']))
         if dns:
             variables['pharos_qa_application_dns_plan'] = dns['plan']
             write(frozen / 'application-dns.json', dns)

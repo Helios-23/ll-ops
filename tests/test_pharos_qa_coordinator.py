@@ -21,6 +21,15 @@ spec.loader.exec_module(gate)
 
 
 class CoordinatorTests(unittest.TestCase):
+    def test_prior_hostname_gate_without_actual_issuer_evidence_cannot_reach_dns_or_installation(self):
+        frozen=self.root/'frozen';frozen.mkdir()
+        previous_gate=dict(status='pass',source_revision='a'*40,package_sha256='b'*64)
+        with patch.object(c.subprocess,'run') as execute:
+            with self.assertRaisesRegex(ValueError,'actual RSA 4096 QA issuer'):
+                c.hostname_plan(ROOT,dict(pharos_qa_configure_application_hosts=True),previous_gate,frozen,self.repo)
+            execute.assert_not_called()
+        self.assertEqual(list(frozen.iterdir()),[])
+
     def test_signing_key_plan_cannot_select_audit_or_provider_replacement(self):
         revision='a'*40
         args=SimpleNamespace(apply=None,provider=None,validation=None,rsa4096_signing=True)
