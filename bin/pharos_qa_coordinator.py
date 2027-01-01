@@ -671,6 +671,8 @@ def deploy(args, state):
             lease['migration_sources'] = freeze_migration_sources(candidate, frozen)
             if access: lease['access'] = access
         write(state / 'active.json', lease)
+        if access:
+            write(state / 'access-retention.json', dict(access, batch=args.batch, revision=candidate['revision']))
         candidate.update(status='deploying', sha256=sha, validation_status=report['status'])
         if waived:
             candidate['owner_no_validation_reason'] = owner_reason.strip()
@@ -751,7 +753,7 @@ def recover_runtime(args,state):
             pharos_deploy_native_artifact_root=str((state/args.batch/'runtime-inputs').resolve()))
         write(frozen/'vars.json',variables)
         write(frozen/'validation.json',read(state/args.batch/'validation.json'))
-        access = read(state / 'deployed-access.json', {})
+        access = read(state / 'access-retention.json', read(state / 'deployed-access.json', {}))
         access_recovery = {key: access[key] for key in ('sha256', 'baseline_sha256')} if access.get('baseline_sha256') and access.get('revision') != candidate['revision'] else None
         if access_recovery: variables['pharos_qa_access_recovery'] = True
         write(frozen/'vars.json',variables)
@@ -774,6 +776,7 @@ def recover_runtime(args,state):
                 batch=batch,kind='runtime',sha256=candidate['sha256'],recovery_of=args.batch))
             if access_recovery:
                 write(state/'deployed-access.json', dict(sha256=access_recovery['baseline_sha256'], revision=candidate['revision'], batch=batch, recovery_of=access['batch']))
+                (state/'access-retention.json').unlink(missing_ok=True)
             recovered['status']='deployed'
         except BaseException:
             recovered['status']='failed';raise
