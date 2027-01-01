@@ -21,6 +21,20 @@ spec.loader.exec_module(gate)
 
 
 class CoordinatorTests(unittest.TestCase):
+    def test_retained_recovery_requires_matching_success_and_exact_package_bytes(self):
+        batch='a'*24;folder=self.state/batch;folder.mkdir(parents=True)
+        artifact=folder/'retained.deb';artifact.write_bytes(b'previously validated package')
+        sha=c.digest(artifact);revision='b'*40
+        c.write(c.candidate_path(self.state,batch),dict(status='deployed',revision=revision,sha256=sha))
+        c.write(folder/'vars.json',dict(pharos_deploy_package_src=str(artifact)))
+        report=dict(status='pass',source_revision=revision,package_sha256=sha)
+        c.write(folder/'validation.json',report)
+        self.assertEqual(c.retained_recovery(self.state,batch)[0]['revision'],revision)
+        c.write(folder/'validation.json',dict(report,status='not-run'))
+        with self.assertRaises(ValueError):c.retained_recovery(self.state,batch)
+        c.write(folder/'validation.json',report);artifact.write_bytes(b'changed package')
+        with self.assertRaises(ValueError):c.retained_recovery(self.state,batch)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='qa-coordinator-')
         self.root = Path(self.temp.name)

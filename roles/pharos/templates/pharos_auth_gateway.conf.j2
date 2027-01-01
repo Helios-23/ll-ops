@@ -55,7 +55,7 @@
 
 {% for path in ['/proof/sign-in', '/proof/__pharos/keycloak/login', '/proof/__pharos/keycloak/callback'] %}
     location = {{ path }} {
-        proxy_pass https://pharos_app{% if path.endswith('/callback') %}{{ path }}{% else %}/proof/__pharos/keycloak/login{% endif %};
+        proxy_pass {{ pharos_native_upstream_scheme | default("https") }}://pharos_app{% if path.endswith('/callback') %}{{ path }}{% else %}/proof/__pharos/keycloak/login{% endif %};
         proxy_ssl_server_name on;
         proxy_ssl_name {{ pharos_domain }};
         proxy_ssl_verify on;

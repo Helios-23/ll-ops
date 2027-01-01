@@ -149,7 +149,7 @@ server {
         add_header Content-Security-Policy $pharos_docs_script_policy always;
         add_header Content-Security-Policy $pharos_docs_framing always;
 {% endif %}
-        proxy_pass https://pharos_app;
+        proxy_pass {{ pharos_native_upstream_scheme | default("https") }}://pharos_app;
         proxy_ssl_server_name on;
         proxy_ssl_name {{ pharos_domain }};
         proxy_ssl_verify on;
@@ -171,7 +171,7 @@ server {
 
         # These authenticated reads serve saved records and evidence.
         location ~ "^/proof/__review/(?:(?:project-runs|project-documents|finding-reviews)/[a-f0-9]{64}|project-finding-packets/[a-f0-9]{64}/[a-f0-9]{64}(?:,[a-f0-9]{64}){0,3}|reports/[a-f0-9]{64}/(?:report[.]json|dependency-warnings[.]json))$" {
-            proxy_pass https://pharos_app;
+            proxy_pass {{ pharos_native_upstream_scheme | default("https") }}://pharos_app;
             proxy_ssl_server_name on;
             proxy_ssl_name {{ pharos_domain }};
             proxy_ssl_verify on;

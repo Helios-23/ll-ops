@@ -1,0 +1,65 @@
+- name: Require the coordinator lease before restoring retained runtime configuration
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/bin/pharos_qa_coordinator.py", guard, --kind, runtime, --artifact, "{{ pharos_deploy_package_src }}"]
+  environment:
+    PHAROS_QA_COORDINATOR_LEASE: "{{ lookup('env', 'PHAROS_QA_COORDINATOR_LEASE') }}"
+    PHAROS_QA_COORDINATOR_STATE: "{{ lookup('env', 'PHAROS_QA_COORDINATOR_STATE') }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: Measure the selected original configuration backups without following aliases
+  ansible.builtin.stat:
+    path: "{{ item.backup }}"
+    follow: false
+    checksum_algorithm: sha256
+  loop: "{{ pharos_recovery_configs }}"
+  register: pharos_recovery_metadata
+  no_log: true
+
+- name: Require the original regular configuration bytes
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - not item.stat.islnk | default(false)
+      - item.stat.checksum == item.item.sha256
+  loop: "{{ pharos_recovery_metadata.results }}"
+  no_log: true
+
+- name: Restore the exact pre-cutover operator configuration
+  ansible.builtin.copy:
+    src: "{{ item.backup }}"
+    dest: "{{ item.destination }}"
+    remote_src: true
+    mode: preserve
+  loop: "{{ pharos_recovery_configs }}"
+  no_log: true
+
+- name: Restore the previously validated runtime with existing apps preserved
+  ansible.builtin.import_role:
+    name: pharos_deploy
+
+- name: Restore the original host gateway using the retained private HTTP socket
+  ansible.builtin.template:
+    src: pharos_nginx.conf.j2
+    dest: "/etc/nginx/sites-available/{{ pharos_domain }}.conf"
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Require a valid recovered nginx configuration
+  ansible.builtin.command: nginx -t
+  changed_when: false
+
+- name: Activate the recovered host routes
+  ansible.builtin.systemd_service:
+    name: nginx
+    state: reloaded
+
+- name: Require provider discovery and the ordinary Proof login redirect after recovery
+  ansible.builtin.uri:
+    url: "https://{{ pharos_domain }}/proof/__pharos/keycloak/login"
+    follow_redirects: none
+    status_code: 303
+    timeout: 10
+  no_log: true

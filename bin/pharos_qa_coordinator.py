@@ -644,6 +644,73 @@ def deploy(args, state):
         return {'batch': args.batch, 'status': candidate['status'], 'revision': candidate['revision']}
 
 
+def retained_recovery(state, batch):
+    """Admit only an exact previously validated, successfully deployed runtime package."""
+    candidate=read(candidate_path(state,batch),{})
+    variables=read(state/batch/'vars.json',{})
+    report=read(state/batch/'validation.json',{})
+    package=variables.get('pharos_deploy_package_src')
+    if (candidate.get('status')!='deployed' or not package or report.get('status')!='pass'
+            or report.get('source_revision')!=candidate.get('revision')
+            or report.get('package_sha256')!=candidate.get('sha256')
+            or digest(Path(package))!=candidate.get('sha256')):
+        raise ValueError('Recovery requires the exact retained successful runtime and its passing local validation.')
+    return candidate,variables
+
+
+def recover_runtime(args,state):
+    """Recover a retained runtime and exact pre-cutover host configuration under the shared lease."""
+    ops=Path(__file__).resolve().parents[1]
+    with locked(state):
+        require_unheld(state)
+        clean(ops)
+        if git(ops,'branch','--show-current')!='main' or current(ops)!=git(ops,'rev-parse','HEAD'):
+            raise ValueError('Recovery requires clean, pushed ops main.')
+        candidate,variables=retained_recovery(state,args.batch)
+        configurations=read(Path(args.vars),{}).get('configurations',[])
+        expected={'/etc/pharos/pharos.conf',
+                  '/var/lib/pharos/qa-cutover-122027ae/operator/ucal.conf',
+                  '/var/lib/pharos/qa-cutover-122027ae/operator/commerce_spa.conf'}
+        if len(configurations)!=3 or {row.get('destination') for row in configurations}!=expected:
+            raise ValueError('Recovery requires exactly the three existing pre-cutover configuration files.')
+        for row in configurations:
+            destination=Path(row['destination']);backup=Path(row.get('backup',''))
+            if (backup.parent!=destination.parent or not backup.name.startswith(destination.name+'.')
+                    or not re.fullmatch(re.escape(destination.name)+r'[.][0-9]+[.][0-9@:_-]+~',backup.name)
+                    or not re.fullmatch('[a-f0-9]{64}',row.get('sha256',''))):
+                raise ValueError('Recovery configuration must identify a retained backup and its exact checksum.')
+        batch=secrets.token_hex(12);frozen=state/batch;frozen.mkdir(mode=0o700)
+        variables.update(pharos_qa_recover_runtime=True,pharos_qa_configure_application_hosts=False,
+            pharos_application_hosts={},pharos_native_upstream_scheme='http',pharos_use_socket=True,
+            pharos_deploy_configure_smtp=False,pharos_deploy_preserve_existing_apps=True,
+            pharos_recovery_configs=configurations,
+            pharos_deploy_native_artifact_root=str((state/args.batch/'runtime-inputs').resolve()))
+        write(frozen/'vars.json',variables)
+        write(frozen/'validation.json',read(state/args.batch/'validation.json'))
+        binding=freeze_runtime_inputs(candidate,variables,frozen)
+        recovered=dict(candidate,batch=batch,status='deploying',requests=[],recovery_of=args.batch,
+                       ops_revision=git(ops,'rev-parse','HEAD'))
+        write(candidate_path(state,batch),recovered)
+        lease=dict(batch=batch,kind='runtime',artifact=variables['pharos_deploy_package_src'],
+            sha256=candidate['sha256'],pid=os.getpid(),token=secrets.token_hex(32),
+            migration_sources=freeze_migration_sources(candidate,frozen))
+        write(state/'active.json',lease)
+        environment=dict(os.environ,PHAROS_QA_COORDINATOR_LEASE=lease['token'],PHAROS_QA_COORDINATOR_STATE=str(state))
+        try:
+            subprocess.run([args.ansible,'deploy.yml','-l','web0','-t','pharos_runtime',
+                '--extra-vars','@'+str(frozen/'vars.json')],cwd=ops,env=environment,check=True)
+            for path in read(state/'runtime-input-consumers.json',[]):write(runner_input_path(path),binding)
+            write(state/'runtime-inputs.json',binding)
+            write(state/'deployed.json',dict(revision=candidate['revision'],repo=candidate['repo'],
+                batch=batch,kind='runtime',sha256=candidate['sha256'],recovery_of=args.batch))
+            recovered['status']='deployed'
+        except BaseException:
+            recovered['status']='failed';raise
+        finally:
+            (state/'active.json').unlink(missing_ok=True);write(candidate_path(state,batch),recovered)
+        return dict(batch=batch,status='deployed',recovery_of=args.batch)
+
+
 def changed_json_paths(before,after,prefix=()):
     """Identify changed declarative owners without treating unrelated catalogue entries as release inputs."""
     if before==after:return []
@@ -891,6 +958,9 @@ def main():
     sub.add_argument('--validation', type=Path, help='Source-bound local provider smoke receipt.')
     sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
     sub.add_argument('--owner-no-validation-reason', help='Use only for an explicit owner instruction to deploy this web0 QA batch without tests or validation; the report must say not-run.')
+    sub=commands.add_parser('recover-runtime',help='Restore an exact retained successful runtime after an outage.')
+    sub.add_argument('--batch',required=True);sub.add_argument('--vars',required=True)
+    sub.add_argument('--ansible',default='ansible-playbook')
     sub=commands.add_parser('deploy-collectors')
     sub.add_argument('--defer-template', action='append', default=[],
                      help='Keep an individual pending non-Proof HTML template outside the frozen collector toolkit.')
