@@ -14,7 +14,7 @@
   delegate_to: localhost
   become: false
   changed_when: false
-  when: inventory_hostname == 'web0' and (app_id == 'proof_spa' or pharos_app_deploy_session_deadline | default(false) | bool)
+  when: inventory_hostname == 'web0' and (app_id in ['proof_spa', 'pharos_observe'] or pharos_app_deploy_session_deadline | default(false) | bool)
 
 - name: Host Archive Prep
   block:

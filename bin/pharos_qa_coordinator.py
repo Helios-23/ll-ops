@@ -467,6 +467,40 @@ def verify_login_archive(artifact, app_id, report, state, variables):
             raise ValueError('The session migration must add the nullable login deadline.')
 
 
+def verify_observe_archive(artifact, report, state, variables):
+    """Admit only the pending additive Observe correlation migration before a runtime preflight."""
+    runtime = deployed_kind(state, 'runtime')
+    if (not runtime or report.get('runtime_revision') != runtime['revision']
+            or report.get('app_id') != 'pharos_observe' or report.get('status') != 'pass'
+            or report.get('migration') != 'observe_log_correlation'
+            or variables.get('pharos_app_deploy_preserve_operator_config') is not True
+            or variables.get('pharos_app_deploy_bundle_models') is not False):
+        raise ValueError('Observe promotion requires the installed runtime gate and preserved configuration.')
+    with tarfile.open(artifact, 'r:gz') as bundle:
+        def document(name):
+            members = [row for row in bundle.getmembers() if row.name in (name, './' + name)]
+            if len(members) != 1 or not members[0].isfile() or members[0].size > 8 * 1024 * 1024:
+                raise ValueError('Observe archive requires one bounded ' + name)
+            return json.load(bundle.extractfile(members[0]))
+        manifest = document('pharos.app.json')
+        database = document('data/contracts/database.json')
+        rows = [row for row in database['migrations'] if row.get('id') == 'observe_log_correlation']
+        if (manifest.get('app_id') != 'pharos_observe'
+                or (manifest.get('database') or {}).get('migration_contract') != 'data/contracts/database.json'
+                or database['schema']['app_id'] != 'pharos_observe'
+                or len(rows) != 1 or rows[0]['checksum'] != report.get('migration_checksum')):
+            raise ValueError('Observe migration identity or checksum mismatch.')
+        changes = rows[0].get('changes')
+        if not isinstance(changes, list) or len(changes) != 1 or set(changes[0]) != {'add_field'}:
+            raise ValueError('Observe prerequisite must add exactly one field.')
+        addition = changes[0]['add_field']
+        field = addition['field']
+        if (addition['entity'] != 'observe_log' or field.get('name') != 'correlation_id'
+                or field.get('kind') != 'text' or field.get('nullable') is not True
+                or field.get('max_length') != 64):
+            raise ValueError('Observe prerequisite must add the nullable bounded correlation ID.')
+
+
 def hostname_plan(ops, variables, report, frozen):
     """Freeze only the approved four-host DNS plan for a source-bound runtime cutover."""
     enabled = variables.get('pharos_qa_configure_application_hosts', False)
@@ -524,9 +558,9 @@ def deploy(args, state):
         if not isinstance(variables, dict) or not variables.get(key) or not isinstance(report, dict):
             raise ValueError('Deployment variables and validation report must identify the exact artifact.')
         app_id = variables.get('app_id')
-        if args.kind == 'app' and (app_id not in LOGIN_APPS | {'proof_spa'}
+        if args.kind == 'app' and (app_id not in LOGIN_APPS | {'proof_spa', 'pharos_observe'}
                                   or variables.get('pharos_app_deploy_use_prepared_archive') is not True):
-            raise ValueError('The coordinator requires a prepared Proof or native login app archive.')
+            raise ValueError('The coordinator requires a prepared Proof, native login or bounded Observe migration archive.')
         artifact = Path(variables[key]).resolve()
         sha = digest(artifact)
         owner_reason = getattr(args, 'owner_no_validation_reason', None)
@@ -547,6 +581,8 @@ def deploy(args, state):
             verify_login_archive(target, app_id, report, state, variables)
             variables['pharos_app_deploy_session_deadline'] = True
         variables[key] = str(target)
+        if args.kind == 'app' and app_id == 'pharos_observe':
+            verify_observe_archive(target, report, state, variables)
         if args.kind == 'runtime':
             variables['pharos_deploy_preserve_existing_apps'] = True
         if args.kind == 'app':

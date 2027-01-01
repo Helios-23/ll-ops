@@ -59,6 +59,31 @@ class CoordinatorTests(unittest.TestCase):
         c.write(validation, {'status': 'pass', 'source_revision': batch['revision'], 'archive_sha256': c.digest(artifact)})
         return SimpleNamespace(batch=batch['batch'], kind='app', vars=str(variables), validation=str(validation), ops=str(ROOT), ansible='ansible-playbook')
 
+    def test_observe_prerequisite_requires_the_installed_runtime_and_one_additive_field(self):
+        import io,tarfile
+        artifact = self.root / 'observe.tar.gz'
+        variables = dict(pharos_app_deploy_preserve_operator_config=True, pharos_app_deploy_bundle_models=False)
+        report = dict(status='pass', app_id='pharos_observe', runtime_revision='installed',
+                      migration='observe_log_correlation', migration_checksum='a'*64)
+        field = dict(name='correlation_id',kind='text',nullable=True,max_length=64)
+        def archive(value):
+            database = dict(schema=dict(app_id='pharos_observe'),migrations=[dict(
+                id='observe_log_correlation',checksum='a'*64,
+                changes=[dict(add_field=dict(entity='observe_log',field=value))])])
+            with tarfile.open(artifact,'w:gz') as bundle:
+                for name, document in [('pharos.app.json',dict(app_id='pharos_observe',database=dict(migration_contract='data/contracts/database.json'))),
+                                       ('data/contracts/database.json',database)]:
+                    raw=json.dumps(document).encode();item=tarfile.TarInfo(name);item.size=len(raw)
+                    bundle.addfile(item,io.BytesIO(raw))
+        with patch.object(c,'deployed_kind',return_value=dict(revision='installed')):
+            archive(field)
+            c.verify_observe_archive(artifact,report,self.state,variables)
+            with self.assertRaises(ValueError):
+                c.verify_observe_archive(artifact,dict(report,runtime_revision='stale'),self.state,variables)
+            archive(dict(field,nullable=False))
+            with self.assertRaises(ValueError):
+                c.verify_observe_archive(artifact,report,self.state,variables)
+
     def test_hostname_cutover_binds_the_saved_plan_and_ops_revision(self):
         stage = self.root / 'hostnames'
         stage.mkdir()
