@@ -588,6 +588,9 @@ def deploy(args, state):
         if args.kind == 'app':
             variables['pharos_app_deploy_prepared_archive_sha256'] = sha
             variables['pharos_app_deploy_repo_dir'] = candidate['repo']
+            variables['pharos_app_deploy_archive_stamp'] = args.batch
+            variables['pharos_app_deploy_archive_revision'] = candidate['revision']
+            variables['pharos_app_deploy_archive_basename'] = target.name
         ops = Path(args.ops).resolve()
         if variables.get('pharos_qa_configure_application_hosts') and args.kind != 'runtime':
             raise ValueError('Hostname cutover requires the validated native runtime lane.')

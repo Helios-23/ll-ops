@@ -257,6 +257,11 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(c.read(c.candidate_path(self.state, batch['batch']))['status'], 'failed')
         self.assertEqual(c.read(self.state / 'queue.json')[0]['revision'], revision)
         self.assertFalse((self.state / 'active.json').exists())
+        frozen = c.read(self.state / batch['batch'] / 'vars.json')
+        self.assertEqual(frozen['pharos_app_deploy_archive_stamp'], batch['batch'])
+        self.assertEqual(frozen['pharos_app_deploy_archive_revision'], batch['revision'])
+        self.assertEqual(frozen['pharos_app_deploy_archive_basename'], Path(frozen['pharos_app_deploy_archive_path']).name)
+
 
     def test_conflict_retains_requests_and_never_deploys(self):
         base = c.git(self.repo, 'rev-parse', 'HEAD')
