@@ -88,7 +88,7 @@ def run(control='V12.3.1'):
         finally:
             cleanup=execute('down','--volumes','--remove-orphans',timeout=60)
             if cleanup.returncode:raise RuntimeError('The disposable issuer database cleanup failed')
-    
+
     return report
 
 
