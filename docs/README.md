@@ -9,6 +9,8 @@ The operator runbook includes coordinated app/runtime deployment and collector-o
 
 It also documents control-scoped QA issuer policy repairs through the same coordinator, with separate plans for offline-session expiration, response types and client consent.
 
+OIDC discovery follows the enabled realm-wide response-type policy. The provider release gate preserves issuer audit components and validates the supplied response-type assertion with an owned authenticated code flow before deployment.
+
 ## Core operator docs
 
 - [OPERATOR_RUNBOOK.md](OPERATOR_RUNBOOK.md): top-level operating workflow, shared Proof QA deployment queue and active-assessment holds, standard E2-medium/40 GiB provisioning profile, Proof operator credential provisioning and private local copies, dedicated auth Nginx tenant and Proof same-domain sign-in gateway, Spaceship DNS, Keycloak Compose service and isolated HTTPS subscription service with sandbox payments and real SMTP on the shared QA host

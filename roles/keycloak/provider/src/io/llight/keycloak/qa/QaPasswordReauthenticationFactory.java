@@ -2,6 +2,8 @@ package io.llight.keycloak.qa;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.keycloak.events.EventBuilder;
 import org.keycloak.http.HttpRequest;
@@ -30,9 +32,66 @@ import org.keycloak.services.clientpolicy.executor.ClientPolicyExecutorProvider;
 import org.keycloak.services.clientpolicy.executor.ClientPolicyExecutorProviderFactory;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.Config;
+import org.keycloak.protocol.oidc.OIDCWellKnownProviderFactory;
+import org.keycloak.protocol.oidc.representations.OIDCConfigurationRepresentation;
+import org.keycloak.wellknown.WellKnownProvider;
 
 /** Keeps the standard OIDC implementation and enforces the QA password-change freshness policy. */
 public final class QaPasswordReauthenticationFactory extends OIDCLoginProtocolFactory {
+    /** Advertises only response types admitted by an enabled, realm-wide response policy. */
+    public static final class DiscoveryFactory extends OIDCWellKnownProviderFactory {
+        @Override
+        public int order() { return super.order() + 1; }
+
+        @Override
+        public WellKnownProvider create(KeycloakSession session) {
+            WellKnownProvider standard = super.create(session);
+            return new WellKnownProvider() {
+                @Override
+                public Object getConfig() {
+                    Object value = standard.getConfig();
+                    if (value instanceof OIDCConfigurationRepresentation configuration && realmWidePolicy(session)) {
+                        Set<String> allowed = Set.of("code", "id_token", "code id_token", "id_token code");
+                        configuration.setResponseTypesSupported(configuration.getResponseTypesSupported().stream()
+                                .filter(allowed::contains).toList());
+                    }
+                    return value;
+                }
+
+                @Override
+                public void close() { standard.close(); }
+            };
+        }
+
+        private static boolean realmWidePolicy(KeycloakSession session) {
+            try {
+                RealmModel realm = session.getContext().getRealm();
+                var profiles = session.clientPolicy().getClientProfiles(realm, false).getProfiles();
+                var policies = session.clientPolicy().getClientPolicies(realm, false).getPolicies();
+                if (profiles == null || policies == null) return false;
+                Set<String> guarded = new HashSet<>();
+                for (var profile : profiles) {
+                    if (profile.getExecutors() != null && profile.getExecutors().stream().anyMatch(
+                            executor -> ResponseTypeFactory.ID.equals(executor.getExecutorProviderId()))) {
+                        guarded.add(profile.getName());
+                    }
+                }
+                for (var policy : policies) {
+                    if (!Boolean.TRUE.equals(policy.isEnabled()) || policy.getProfiles() == null
+                            || policy.getConditions() == null || policy.getConditions().size() != 1) continue;
+                    var condition = policy.getConditions().getFirst();
+                    if ("any-client".equals(condition.getConditionProviderId())
+                            && (condition.getConfiguration() == null || condition.getConfiguration().isEmpty())
+                            && policy.getProfiles().stream().anyMatch(guarded::contains)) return true;
+                }
+            } catch (ClientPolicyException exception) {
+                // A policy read failure leaves stock discovery intact; authorization still enforces its policy.
+                return false;
+            }
+            return false;
+        }
+    }
+
     /** Optional authorization policy; enabling its profile leaves all stock login processing intact. */
     public static final class ResponseTypeFactory implements ClientPolicyExecutorProviderFactory {
         public static final String ID = "pharos-oidc-response-types";

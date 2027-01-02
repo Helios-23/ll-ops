@@ -411,8 +411,8 @@ def response_provider_delta(ops,baseline,candidate,baseline_sha256,candidate_sha
     baseline=Path(baseline);candidate=Path(candidate)
     if baseline.resolve(strict=True)!=baseline or not baseline.is_file() or digest(baseline)!=baseline_sha256:
         raise ValueError('The retained issuer provider differs from the validated baseline.')
-    descriptor='META-INF/services/org.keycloak.services.clientpolicy.executor.ClientPolicyExecutorProviderFactory'
-    required=(ops/'roles/keycloak/provider/resources'/descriptor).read_bytes().strip()
+    descriptors=('META-INF/services/org.keycloak.services.clientpolicy.executor.ClientPolicyExecutorProviderFactory',
+                 'META-INF/services/org.keycloak.wellknown.WellKnownProviderFactory')
     prefix='io/llight/keycloak/qa/QaPasswordReauthenticationFactory'
     def entries(path,expected):
         with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as stream:
@@ -433,14 +433,16 @@ def response_provider_delta(ops,baseline,candidate,baseline_sha256,candidate_sha
     previous,current=entries(baseline,baseline_sha256),entries(candidate,candidate_sha256 or digest(candidate))
     if prefix+'.class' not in previous or prefix+'.class' not in current:
         raise ValueError('The response policy requires the retained protocol factory.')
-    expected=previous.get(descriptor,b'')
-    if required not in expected.splitlines():expected+= (b'\n' if expected and not expected.endswith(b'\n') else b'')+required+b'\n'
-    if current.get(descriptor)!=expected:raise ValueError('The response policy registration differs from the reviewed factory.')
-    if any(line.decode('ascii').replace('.','/')+'.class' not in current for line in required.splitlines()):
-        raise ValueError('The registered response-policy factory is missing from the provider.')
+    for descriptor in descriptors:
+        required=(ops/'roles/keycloak/provider/resources'/descriptor).read_bytes().strip()
+        expected=previous.get(descriptor,b'')
+        if required not in expected.splitlines():expected+= (b'\n' if expected and not expected.endswith(b'\n') else b'')+required+b'\n'
+        if current.get(descriptor)!=expected:raise ValueError('The response policy registration differs from the reviewed factory.')
+        if any(line.decode('ascii').replace('.','/')+'.class' not in current for line in required.splitlines()):
+            raise ValueError('The registered response-policy factory is missing from the provider.')
     for name in previous.keys()|current.keys():
         owned=name==prefix+'.class' or name.startswith(prefix+'$') and name.endswith('.class')
-        if name!=descriptor and not owned and previous.get(name)!=current.get(name):
+        if name not in descriptors and not owned and previous.get(name)!=current.get(name):
             raise ValueError('The issuer provider changed outside its response-policy factory.')
 
 

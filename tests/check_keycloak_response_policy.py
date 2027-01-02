@@ -23,6 +23,16 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def supplied_response_assertion(response, origin, realm, client, callback):
+    """Use the same supplied assertion implementation as the normal Proof collector."""
+    import sys
+    toolkit = ROOT.parent/'pharos'
+    sys.path.insert(0,str(toolkit/'scripts/security_assurance'))
+    from asvs_supplied_issuer_cases import response_assertion
+    return response_assertion(lambda url: response(url.removeprefix(origin)),
+                              origin+'/realms/'+realm,client,callback,root=toolkit)
+
+
 def run(stage):
     """Run one allowlist guard with ordinary, invalid and permitted-boundary response types."""
     stage = stage.resolve(strict=True)
@@ -50,9 +60,12 @@ def run(stage):
         listener.bind(('127.0.0.1', 0))
         port = listener.getsockname()[1]
     origin = f'http://localhost:{port}'
-    callback = origin + '/callback'
+    callback = origin + '/__pharos/keycloak/callback'
     client = 'owned-response-policy'
+    password = secrets.token_urlsafe(32)
     declaration = dict(realm=realm, enabled=True, sslRequired='none',
+        users=[dict(username='owned',email='owned@example.invalid',enabled=True,emailVerified=True,
+                    firstName='Owned',lastName='Account',credentials=[dict(type='password',value=password)])],
         clientProfiles={'profiles': policy['profiles']}, clientPolicies={'policies': policy['policies']},
         clients=[dict(clientId=client, enabled=True, publicClient=True, protocol='openid-connect',
                       standardFlowEnabled=True, implicitFlowEnabled=True,
@@ -106,33 +119,31 @@ def run(stage):
             time.sleep(.25)
         else:
             raise RuntimeError('The disposable issuer did not reach readiness.')
-        phases = []
-        for label, response_type, allowed in (
-            ('ordinary-code', 'code', True), ('ordinary-id-token', 'id_token', True),
-            ('permitted-boundary', 'code id_token', True),
-            ('access-token-member', 'code id_token token', False), ('empty-response-set', 'none', False)):
-            query = urlencode(dict(client_id=client, redirect_uri=callback, response_type=response_type,
-                                   scope='openid', nonce=secrets.token_hex(16), state=secrets.token_hex(16),
-                                   prompt='none'))
-            status, headers, body = response(f'/realms/{realm}/protocol/openid-connect/auth?' + query)
-            location = urlsplit(headers.get('Location', ''))
-            parameters = parse_qs(location.query or location.fragment)
-            error = parameters.get('error', [None])[0]
-            description = parameters.get('error_description', [''])[0]
-            # No user signs in or receives tokens. Login-required proves the
-            # requested response type reached the ordinary authentication gate.
-            passed = (status == 302 and error == 'login_required' if allowed else
-                      error == 'unsupported_response_type'
-                      and description == 'The requested response type is not permitted.')
-            phases.append(dict(phase=label, response_type=response_type, expected_allowed=allowed,
-                               http_status=status, error=error, passed=passed,
-                               response_sha256=sha256(body).hexdigest()))
+        import sys
+        from base64 import urlsafe_b64encode
+        sys.path.insert(0,str(ROOT.parent/'pharos/scripts/security_assurance'))
+        sys.path.insert(0,str(ROOT.parent/'pharos/tests/check'))
+        from asvs_python_issuer_policy import authorize
+        verifier=secrets.token_urlsafe(48)
+        options=dict(code_challenge=urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip('='),
+                     code_challenge_method='S256',nonce=secrets.token_hex(16))
+        browser,status,grant=authorize((origin+'/realms/'+realm,callback,password),client,options)
+        phases=[dict(phase='valid authenticated code response',http_status=status,code_issued=bool(grant and 'code' in grant),
+                     passed=status==302 and bool(grant and 'code' in grant) and 'access_token' not in grant)]
+        status,_,body=response('/realms/master/.well-known/openid-configuration')
+        stock=json.loads(body).get('response_types_supported',[])
+        phases.append(dict(phase='unconfigured realm retains stock discovery',http_status=status,
+                           passed=status==200 and 'token' in stock and 'none' in stock))
+        supplied=supplied_response_assertion(response,origin,realm,client,callback)
+        phases.append(dict(phase='supplied discovery and implicit response assertion',passed=supplied['passed'],
+                           observations=supplied['phases']))
         report = dict(scope='issuer-response-policy', control='V10.6.1',
             status='pass' if all(row['passed'] for row in phases) else 'finding',
             source_revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
             baseline_provider=str(stage / 'baseline.jar'), baseline_sha256=inputs['baseline_sha256'],
             provider_sha256=candidate_sha, image=inputs['image'],
             case='authorization-response-type-allowlist', phases=phases,
+            supplied_test=supplied['reference'],supplied_sha256=supplied['reference_sha256'],
             audit_entries_preserved=True, qa_verified=False)
     finally:
         if created:

@@ -695,8 +695,13 @@ class ResponseProviderTests(unittest.TestCase):
             prior={prefix+'.class':b'prior protocol test input','io/llight/keycloak/qa/QaIssuerRejectionEventFactory.class':b'preserved listener test input'}
             desired=dict(prior,**{prefix+'.class':b'new protocol test input',descriptor:registration,
                                  registered_class:b'response factory test input'})
+            discovery='META-INF/services/org.keycloak.wellknown.WellKnownProviderFactory'
+            discovery_registration=(ROOT/'roles/keycloak/provider/resources'/discovery).read_bytes()
+            desired[discovery]=discovery_registration
+            desired[discovery_registration.decode().strip().replace('.','/')+'.class']=b'discovery factory test input'
             archive(baseline,prior);archive(candidate,desired)
             approved=stage/'roles/keycloak/provider/resources'/descriptor;approved.parent.mkdir(parents=True);approved.write_bytes(registration)
+            (stage/'roles/keycloak/provider/resources'/discovery).write_bytes(discovery_registration)
             config=stage/'group_vars/qa_web/main.yml';config.parent.mkdir(parents=True)
             config.write_text(yaml.safe_dump({'keycloak_qa_provider_digest':c.digest(candidate)}))
             receipt=stage/'validation.json';c.write(receipt,dict(scope='issuer-response-policy',status='pass',

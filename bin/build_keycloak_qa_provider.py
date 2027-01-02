@@ -20,6 +20,7 @@ PROTOCOL_CLASS = 'io/llight/keycloak/qa/QaPasswordReauthenticationFactory'
 AUDIT_CLASS = 'io/llight/keycloak/qa/QaIssuerRejectionEventFactory'
 AUDIT_DESCRIPTOR = 'META-INF/services/org.keycloak.events.EventListenerProviderFactory'
 RESPONSE_DESCRIPTOR = 'META-INF/services/org.keycloak.services.clientpolicy.executor.ClientPolicyExecutorProviderFactory'
+DISCOVERY_DESCRIPTOR = 'META-INF/services/org.keycloak.wellknown.WellKnownProviderFactory'
 
 
 def retain_provider_entries(archive, baseline, resources, *, audit_listener=False, response_guard=False):
@@ -34,16 +35,17 @@ def retain_provider_entries(archive, baseline, resources, *, audit_listener=Fals
         if len(set(names)) != len(names) or owned + '.class' not in names:
             raise ValueError('The installed provider archive has an invalid factory inventory.')
         for name in sorted(names):
-            if response_guard and name == RESPONSE_DESCRIPTOR:
+            if response_guard and name in (RESPONSE_DESCRIPTOR, DISCOVERY_DESCRIPTOR):
                 continue
             if not (name == owned + '.class' or (name.startswith(owned + '$') and name.endswith('.class'))):
                 archive.writestr(ZipInfo(name), existing.read(name))
         if response_guard:
-            current = existing.read(RESPONSE_DESCRIPTOR) if RESPONSE_DESCRIPTOR in names else b''
-            required = (resources / RESPONSE_DESCRIPTOR).read_bytes().strip()
-            if required not in current.splitlines():
-                current = current + (b'\n' if current and not current.endswith(b'\n') else b'') + required + b'\n'
-            archive.writestr(ZipInfo(RESPONSE_DESCRIPTOR), current)
+            for descriptor in (RESPONSE_DESCRIPTOR, DISCOVERY_DESCRIPTOR):
+                current = existing.read(descriptor) if descriptor in names else b''
+                required = (resources / descriptor).read_bytes().strip()
+                if required not in current.splitlines():
+                    current = current + (b'\n' if current and not current.endswith(b'\n') else b'') + required + b'\n'
+                archive.writestr(ZipInfo(descriptor), current)
 
 
 def build(lib, javac, output, *, development=False, baseline=None, baseline_digest=None, audit_listener=False, response_guard=False):

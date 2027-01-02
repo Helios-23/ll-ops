@@ -2,6 +2,8 @@
 
 Compact index of the playbooks, roles, and tags in `ops/`.
 
+The scoped QA OIDC response-policy provider keeps discovery response types aligned with an enabled realm-wide policy. Its archive gate preserves the installed issuer audit components and restricts replacement to the protocol factory and its response-policy and discovery registrations.
+
 The QA coordinator can plan and apply one failed issuer policy at a time with `deploy-keycloak --issuer-policy`: absolute offline-session enforcement (V10.4.8), the existing response-type policy (V10.6.1), or registered-client consent (V10.7.1). These scoped operations retain the current provider and service and verify the persisted setting.
 
 The shared Proof QA coordinator also releases committed Python collector inputs to the enrolled local runner through the common integration lane. Collector-only releases retain the server package and app bundles and record the loaded collector revision separately. See the consolidated deployment workflow in [OPERATOR_RUNBOOK.md](OPERATOR_RUNBOOK.md).

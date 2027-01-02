@@ -162,6 +162,8 @@ keycloak_user_events_total{event="logout",error="",realm="qa",} 9.0
                     self.assertEqual(archive.read('audit.class'),entries['audit.class'])
                     actual=archive.read(descriptor).splitlines()
                     self.assertEqual(actual.count(registration.strip()),1)
+                    self.assertEqual(archive.read(builder['DISCOVERY_DESCRIPTOR']),
+                                     (resources/builder['DISCOVERY_DESCRIPTOR']).read_bytes())
                     if previous==b'other.ExecutorFactory\n':self.assertIn(b'other.ExecutorFactory',actual)
 
     def test_provisioner_scope_reconciliation_preserves_only_its_declared_assignment(self):
