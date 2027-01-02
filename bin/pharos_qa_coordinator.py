@@ -999,7 +999,8 @@ def verify_retired_supplied_input(root,name,*,frozen):
 
 def retained_runtime_input(source, runtime_revision, revision, name):
     """Recognize deployed source dependencies without releasing them as collectors."""
-    if not (name.startswith('src/') and name.endswith('.rs')) and name not in {
+    if not (name.startswith('src/') and name.endswith('.rs')) and not re.fullmatch(
+            r'src/crates/[A-Za-z0-9_]+/Cargo\.toml', name) and name not in {
         'data/framework/auth/idle-session.js',
         'scripts/build_native.sh',
         'scripts/check.sh',

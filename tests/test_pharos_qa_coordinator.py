@@ -175,6 +175,16 @@ class CoordinatorTests(unittest.TestCase):
         c.git(self.repo,'add',name);c.git(self.repo,'commit','-m','changed protocol input')
         changed=c.git(self.repo,'rev-parse','HEAD')
         self.assertFalse(c.retained_runtime_input(self.repo,revision,changed,name))
+        manifest='src/crates/pharos_runtime_access/Cargo.toml'
+        path=self.repo/manifest;path.parent.mkdir(parents=True);path.write_text('[package]\nname="access"\n')
+        c.git(self.repo,'add',manifest);c.git(self.repo,'commit','-m','native crate manifest')
+        revision=c.git(self.repo,'rev-parse','HEAD')
+        self.assertTrue(c.retained_runtime_input(self.repo,revision,revision,manifest))
+        self.assertFalse(c.retained_runtime_input(self.repo,revision,revision,manifest+'.backup'))
+        path.write_text('[package]\nname="changed"\n')
+        c.git(self.repo,'add',manifest);c.git(self.repo,'commit','-m','changed native manifest')
+        changed=c.git(self.repo,'rev-parse','HEAD')
+        self.assertFalse(c.retained_runtime_input(self.repo,revision,changed,manifest))
 
     def test_runtime_recovery_preserves_current_tls_and_hostname_configuration(self):
         self.state.mkdir(exist_ok=True)

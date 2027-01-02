@@ -45,3 +45,5 @@ The operator runbook records the approved local QA access artifact location and 
 The access-service workflow requires prepared host database/encryption settings and supports a separate server-only database environment file; see the operator runbook for configuration and retained-order adoption prerequisites.
 
 App deployments support protected target-only environment files for generic database migrations; the prepared-app section of the operator runbook describes ownership, permissions and execution.
+
+Collector follow-up releases admit native crate Cargo manifests only when their exact tracked bytes already match the coordinated deployed runtime.
