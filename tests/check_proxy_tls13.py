@@ -58,7 +58,7 @@ def run(nginx,output):
             output.parent.mkdir(parents=True,exist_ok=True)
             (output.parent/'ansible-setup.log').write_bytes((stage/'ansible.log').read_bytes())
             raise
-        received=[];alerts=[]
+        received=[];alerts=[];handshakes=[]
         class Backend(BaseHTTPRequestHandler):
             def do_GET(self):
                 received.append(self.connection.version())
@@ -66,10 +66,15 @@ def run(nginx,output):
             def log_message(self,*args):pass
         class BackendServer(ThreadingHTTPServer):
             def get_request(self):
-                try:return super().get_request()
-                except ssl.SSLError as error:alerts.append(error.reason);raise
+                try:
+                    connection,address=super().get_request()
+                    handshakes.append(dict(certificate=self.certificate_case,protocol=connection.version()))
+                    return connection,address
+                except ssl.SSLError as error:
+                    alerts.append(dict(certificate=self.certificate_case,reason=error.reason));raise
         def backend(certificate):
             server=BackendServer(('127.0.0.1',7624),Backend)
+            server.certificate_case=certificate
             context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.minimum_version=context.maximum_version=ssl.TLSVersion.TLSv1_3
             context.load_cert_chain(stage/certificate,stage/'server.key')
@@ -110,12 +115,18 @@ def run(nginx,output):
             # Only the owned upstream's issuing authority changes. The proxy
             # configuration and its public certificate remain unchanged.
             stop();stop=backend('untrusted-server.crt')
-            untrusted=False
-            try:opener.open('https://'+HOST+'/',timeout=10).close()
+            untrusted=False;untrusted_status=None
+            try:
+                with opener.open('https://'+HOST+'/',timeout=10) as response:untrusted_status=response.status
             except urllib.error.HTTPError as error:
-                untrusted=error.code==502;error.close()
-            untrusted=untrusted and received==['TLSv1.3'] and bool(set(alerts)&{
-                'TLSV1_ALERT_UNKNOWN_CA','SSLV3_ALERT_BAD_CERTIFICATE','SSLV3_ALERT_CERTIFICATE_UNKNOWN'})
+                untrusted_status=error.code;error.close()
+            # Nginx may complete TLS before checking SSL_get_verify_result and
+            # close without an alert. Require a real upstream TLS observation
+            # and zero forwarded HTTP requests, so an unavailable backend cannot pass.
+            observed_bad_peer=any(row['certificate']=='untrusted-server.crt' and row['protocol']=='TLSv1.3' for row in handshakes)
+            alerted_bad_peer=any(row['certificate']=='untrusted-server.crt' and row['reason'] in {
+                'TLSV1_ALERT_UNKNOWN_CA','SSLV3_ALERT_BAD_CERTIFICATE','SSLV3_ALERT_CERTIFICATE_UNKNOWN'} for row in alerts)
+            untrusted=untrusted_status==502 and received==['TLSv1.3'] and (observed_bad_peer or alerted_bad_peer)
             phases=dict(verified_upstream=valid,untrusted_upstream_refused=untrusted,
                 tls12_protocol_refused=refused,plaintext_refused=plaintext)
             effective=subprocess.check_output([str(nginx),'-T'],stderr=subprocess.DEVNULL,timeout=10)
@@ -123,7 +134,10 @@ def run(nginx,output):
                 status='pass' if all(phases.values()) else 'fail',phases=phases,
                 nginx_sha256=binary_sha,managed_sources=sources,configuration_sha256=sha256(effective).hexdigest(),
                 shared_qa_renderer=True,proxy_configuration_modified_for_test=False,
-                source_revision=revision,qa_modified=False)
+                source_revision=revision,qa_modified=False,upstream_handshakes=handshakes,
+                upstream_alerts=alerts,untrusted_http_status=untrusted_status,
+                backend_certificates_sha256={name:sha256((stage/name).read_bytes()).hexdigest()
+                    for name in ('server.crt','untrusted-server.crt')})
         finally:
             if child is not None:
                 child.terminate()
