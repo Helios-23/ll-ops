@@ -44,6 +44,7 @@
     candidate: "{{ keycloak_qa_audit_candidate }}"
     proxy_sha: "{{ qa_transport_proxy.stdout | hash('sha256') }}"
   register: qa_transport_plan
+  no_log: true
 
 - name: Report the bounded issuer transport plan
   ansible.builtin.debug:
@@ -100,6 +101,7 @@
         candidate: "{{ keycloak_qa_audit_candidate }}"
         proxy_sha: "{{ qa_transport_proxy.stdout | hash('sha256') }}"
         plan: "{{ qa_transport_plan.plan_sha256 }}"
+      no_log: true
     - name: Validate the preserved Compose declaration
       ansible.builtin.command:
         argv: [docker, compose, --project-name, keycloak, --file, /opt/keycloak/compose.yml, config, --quiet]

@@ -170,7 +170,7 @@ def restore(base,expected):
 def main():
     from ansible.module_utils.basic import AnsibleModule
     module=AnsibleModule(argument_spec=dict(mode=dict(choices=['plan','apply','restore'],required=True),
-        compose=dict(type='dict',default={},no_log=True),compose_sha=dict(default=''),baseline=dict(default=''),
+        compose=dict(type='dict',default={}),compose_sha=dict(default=''),baseline=dict(default=''),
         candidate=dict(default=''),plan=dict(default=''),proxy_sha=dict(default='')),supports_check_mode=True)
     base=Path('/opt/keycloak')
     try:
