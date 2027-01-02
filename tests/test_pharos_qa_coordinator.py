@@ -176,6 +176,32 @@ class CoordinatorTests(unittest.TestCase):
         changed=c.git(self.repo,'rev-parse','HEAD')
         self.assertFalse(c.retained_runtime_input(self.repo,revision,changed,name))
 
+    def test_runtime_recovery_preserves_current_tls_and_hostname_configuration(self):
+        self.state.mkdir(exist_ok=True)
+        (self.state/'prior').mkdir()
+        package=self.root/'prior.deb';package.write_bytes(b'prior validated runtime')
+        candidate=dict(revision='a'*40,repo=str(self.repo),sha256=c.digest(package))
+        variables=dict(pharos_deploy_package_src=str(package),pharos_native_upstream_scheme='https',
+            pharos_application_hosts={'proof_spa':{'name':'proof.llight.io'}})
+        c.write(self.state/'prior/validation.json',dict(binary_sha256='b'*64))
+        manifest=self.root/'recovery.json';c.write(manifest,dict(preserve_configuration=True,configurations=[]))
+        args=SimpleNamespace(batch='prior',vars=manifest,resume=False,ansible='ansible-playbook')
+        with patch.object(c,'clean'),patch.object(c,'current',return_value='a'*40), \
+             patch.object(c,'git',side_effect=lambda root,*args: 'main' if args==('branch','--show-current') else 'a'*40), \
+             patch.object(c,'retained_recovery',return_value=(candidate,variables)), \
+             patch.object(c,'freeze_runtime_inputs',return_value={}), \
+             patch.object(c,'freeze_migration_sources',return_value=[]), \
+             patch.object(c.subprocess,'run') as execute:
+            c.recover_runtime(args,self.state)
+            rendered=c.read(Path(execute.call_args.args[0][-1][1:]))
+            self.assertTrue(rendered['pharos_recovery_preserve_configuration'])
+            self.assertEqual(rendered['pharos_recovery_configs'],[])
+            self.assertEqual(rendered['pharos_native_upstream_scheme'],'https')
+            self.assertEqual(rendered['pharos_application_hosts'],variables['pharos_application_hosts'])
+            execute.reset_mock();c.write(manifest,dict(preserve_configuration=True,configurations=[{}]))
+            with self.assertRaises(ValueError):c.recover_runtime(args,self.state)
+            execute.assert_not_called()
+
     def test_retained_recovery_requires_matching_success_and_exact_package_bytes(self):
         batch='a'*24;folder=self.state/batch;folder.mkdir(parents=True)
         artifact=folder/'retained.deb';artifact.write_bytes(b'previously validated package')

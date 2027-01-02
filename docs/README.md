@@ -1,5 +1,7 @@
 # Ops Docs
 
+The runtime recovery workflow also supports unchanged native configuration, preserving TLS and hostname routing during a package rollback.
+
 The QA issuer and application proxy enforce TLS 1.3, verified upstream certificates and plaintext rejection. The coordinated issuer transport mode preserves installed authentication and audit components while adding HTTPS readiness. Access listener certificate custody and renewal are deployed with its matched runtime companion.
 
 Collector promotion now imports the freshly frozen assessment engine before publishing its release pointer. After a failed reload, `recover-collectors --runner-state <state> --reason <reason>` restores only the last checksum-verified frozen collector receipt, preserving enrollment, signing keys and app/runtime artifacts. Restart the existing enrolled runner with its saved configuration after recovery.

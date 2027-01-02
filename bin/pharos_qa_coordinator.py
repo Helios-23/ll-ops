@@ -858,11 +858,15 @@ def recover_runtime(args,state):
         binary_sha=read(state/args.batch/'validation.json',{}).get('binary_sha256','')
         if args.resume and not re.fullmatch('[a-f0-9]{64}',binary_sha):
             raise ValueError('Resuming recovery requires the previously validated installed binary checksum.')
-        configurations=read(Path(args.vars),{}).get('configurations',[])
+        recovery=read(Path(args.vars),{})
+        configurations=recovery.get('configurations',[])
+        preserve=recovery.get('preserve_configuration',False)
+        if type(preserve) is not bool or preserve and configurations:
+            raise ValueError('Preserved runtime configuration cannot be combined with replacement backups.')
         expected={'/etc/pharos/pharos.conf',
                   '/var/lib/pharos/qa-cutover-122027ae/operator/ucal.conf',
                   '/var/lib/pharos/qa-cutover-122027ae/operator/commerce_spa.conf'}
-        if len(configurations)!=3 or {row.get('destination') for row in configurations}!=expected:
+        if not preserve and (len(configurations)!=3 or {row.get('destination') for row in configurations}!=expected):
             raise ValueError('Recovery requires exactly the three existing pre-cutover configuration files.')
         for row in configurations:
             destination=Path(row['destination']);backup=Path(row.get('backup',''))
@@ -872,11 +876,13 @@ def recover_runtime(args,state):
                 raise ValueError('Recovery configuration must identify a retained backup and its exact checksum.')
         batch=secrets.token_hex(12);frozen=state/batch;frozen.mkdir(mode=0o700)
         variables.update(pharos_qa_recover_runtime=True,pharos_qa_configure_application_hosts=False,
-            pharos_application_hosts={},pharos_native_upstream_scheme='http',pharos_use_socket=True,
             pharos_deploy_configure_smtp=False,pharos_deploy_preserve_existing_apps=True,
             pharos_recovery_configs=configurations,
+            pharos_recovery_preserve_configuration=preserve,
             pharos_recovery_resume=args.resume,pharos_recovery_binary_sha256=binary_sha,
             pharos_deploy_native_artifact_root=str((state/args.batch/'runtime-inputs').resolve()))
+        if not preserve:
+            variables.update(pharos_application_hosts={},pharos_native_upstream_scheme='http',pharos_use_socket=True)
         write(frozen/'vars.json',variables)
         write(frozen/'validation.json',read(state/args.batch/'validation.json'))
         access = read(state / 'access-retention.json', read(state / 'deployed-access.json', {}))

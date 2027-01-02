@@ -1,5 +1,7 @@
 # Ops Features
 
+Runtime-only recovery can retain the current native TLS and hostname settings while restoring the known-good package and its Access companion.
+
 The QA issuer and application proxy enforce TLS 1.3, verified upstream certificates and plaintext rejection. The coordinated issuer transport mode preserves installed authentication and audit components while adding HTTPS readiness. Access listener certificate custody and renewal are deployed with its matched runtime companion.
 
 Compact index of the playbooks, roles, and tags in `ops/`.

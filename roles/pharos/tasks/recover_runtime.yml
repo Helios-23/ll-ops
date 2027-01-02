@@ -76,6 +76,7 @@
         tasks_from: ready.yml
 
 - name: Restore the original host gateway using the retained private HTTP socket
+  when: not (pharos_recovery_preserve_configuration | default(false) | bool)
   ansible.builtin.template:
     src: pharos_nginx.conf.j2
     dest: "/etc/nginx/sites-available/{{ pharos_domain }}.conf"
@@ -84,17 +85,19 @@
     mode: '0644'
 
 - name: Require a valid recovered nginx configuration
+  when: not (pharos_recovery_preserve_configuration | default(false) | bool)
   ansible.builtin.command: nginx -t
   changed_when: false
 
 - name: Activate the recovered host routes
+  when: not (pharos_recovery_preserve_configuration | default(false) | bool)
   ansible.builtin.systemd_service:
     name: nginx
     state: reloaded
 
 - name: Require provider discovery and the ordinary Proof login redirect after recovery
   ansible.builtin.uri:
-    url: "https://{{ pharos_domain }}/proof/__pharos/keycloak/login"
+    url: "https://{{ pharos_auth_gateway_host if pharos_recovery_preserve_configuration | default(false) | bool else pharos_domain }}/proof/__pharos/keycloak/login"
     follow_redirects: none
     status_code: 303
     timeout: 10
