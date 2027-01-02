@@ -9,7 +9,7 @@ services:
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    cap_add: [NET_BIND_SERVICE, SETUID, SETGID, CHOWN, FOWNER]
+    cap_add: [NET_BIND_SERVICE, SETUID, SETGID, CHOWN, FOWNER, DAC_OVERRIDE]
     environment:
       PHAROS_OPS_REVISION: ${PHAROS_OPS_REVISION:?Set the committed Ops revision}
     ports:

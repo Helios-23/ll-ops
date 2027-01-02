@@ -49,10 +49,15 @@ def run(nginx,output):
         for name in ('trusted.key','untrusted.key','server.key'):(stage/name).chmod(0o600)
         command=['ansible-playbook','nginx_local.yml','--extra-vars']
         variables=dict(nginx_local_tls_directory=str(stage))
-        with (stage/'ansible.log').open('wb') as log:
-            subprocess.run([*command,json.dumps(variables)],cwd=ROOT,check=True,stdout=log,stderr=log,timeout=30)
-            subprocess.run([*command,json.dumps(dict(variables,nginx_local_apply=True))],cwd=ROOT,
-                           check=True,stdout=log,stderr=log,timeout=90)
+        try:
+            with (stage/'ansible.log').open('wb') as log:
+                subprocess.run([*command,json.dumps(variables)],cwd=ROOT,check=True,stdout=log,stderr=log,timeout=30)
+                subprocess.run([*command,json.dumps(dict(variables,nginx_local_apply=True))],cwd=ROOT,
+                               check=True,stdout=log,stderr=log,timeout=90)
+        except subprocess.SubprocessError:
+            output.parent.mkdir(parents=True,exist_ok=True)
+            (output.parent/'ansible-setup.log').write_bytes((stage/'ansible.log').read_bytes())
+            raise
         received=[];alerts=[]
         class Backend(BaseHTTPRequestHandler):
             def do_GET(self):
