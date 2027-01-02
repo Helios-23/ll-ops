@@ -2,6 +2,8 @@
 
 Compact index of the playbooks, roles, and tags in `ops/`.
 
+The QA coordinator can plan and apply one failed issuer policy at a time with `deploy-keycloak --issuer-policy`: absolute offline-session enforcement (V10.4.8), the existing response-type policy (V10.6.1), or registered-client consent (V10.7.1). These scoped operations retain the current provider and service and verify the persisted setting.
+
 The shared Proof QA coordinator also releases committed Python collector inputs to the enrolled local runner through the common integration lane. Collector-only releases retain the server package and app bundles and record the loaded collector revision separately. See the consolidated deployment workflow in [OPERATOR_RUNBOOK.md](OPERATOR_RUNBOOK.md).
 
 Use this as the quick command map. The **Complete Tag Index** and **Role Notes** sections below are the authoritative inventory checked by `ops/bin/check_features_sync.py`.

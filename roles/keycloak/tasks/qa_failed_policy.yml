@@ -1,0 +1,208 @@
+- name: Restrict the operation to one existing failed QA issuer policy
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'web0'
+      - groups['qa_web'] == ['web0']
+      - keycloak_hostname == 'https://auth.llight.io'
+      - keycloak_qa_failed_policy_control in ['V10.4.8', 'V10.6.1', 'V10.7.1']
+
+- name: Measure the unchanged installed provider input
+  ansible.builtin.stat:
+    path: "{{ keycloak_directory }}/pharos-qa-providers/pharos-qa-password-reauth.jar"
+    checksum_algorithm: sha256
+    follow: false
+  register: qa_failed_policy_provider
+
+- name: Require the existing validated provider identity
+  ansible.builtin.assert:
+    that:
+      - qa_failed_policy_provider.stat.isreg | default(false)
+      - not qa_failed_policy_provider.stat.islnk | default(false)
+      - qa_failed_policy_provider.stat.uid == 0
+      - qa_failed_policy_provider.stat.mode == '0444'
+      - qa_failed_policy_provider.stat.checksum == keycloak_qa_provider_digest
+
+- name: Require the running issuer to retain that exact provider
+  ansible.builtin.command:
+    argv: [docker, exec, keycloak-keycloak-1, sha256sum, /opt/keycloak/providers/pharos-qa-password-reauth.jar]
+  register: qa_failed_policy_running
+  changed_when: false
+  failed_when: qa_failed_policy_running.stdout.split() | first != qa_failed_policy_provider.stat.checksum
+
+- name: Reuse the existing issuer operator authentication
+  ansible.builtin.include_role:
+    name: pharos_app_deploy
+    tasks_from: proof_iam_auth.yml
+
+- name: Read only the selected issuer policy documents
+  ansible.builtin.uri:
+    url: "{{ keycloak_hostname }}/admin/realms/pharos-access-qa{{ item }}"
+    headers:
+      Authorization: "Bearer {{ proof_iam_admin.json.access_token }}"
+    follow_redirects: none
+    return_content: true
+  loop: "{{ [''] if keycloak_qa_failed_policy_control == 'V10.4.8' else ['/clients?clientId=pharos&max=2'] if keycloak_qa_failed_policy_control == 'V10.7.1' else ['/client-policies/profiles?include-global-profiles=false', '/client-policies/policies'] }}"
+  register: qa_failed_policy_current
+  changed_when: false
+  no_log: true
+
+- name: Require the exact selected realm or client identity
+  ansible.builtin.assert:
+    that:
+      - current.realm == 'pharos-access-qa'
+      - current.offlineSessionMaxLifespan | int > 0
+  vars:
+    current: "{{ qa_failed_policy_current.results[0].json }}"
+  when: keycloak_qa_failed_policy_control == 'V10.4.8'
+  no_log: true
+
+- name: Require the single registered Pharos client
+  ansible.builtin.assert:
+    that:
+      - current | length == 1
+      - current[0].clientId == 'pharos'
+      - current[0].protocol == 'openid-connect'
+      - current[0].id is match('^[0-9a-fA-F-]{36}$')
+  vars:
+    current: "{{ qa_failed_policy_current.results[0].json }}"
+  when: keycloak_qa_failed_policy_control == 'V10.7.1'
+  no_log: true
+
+- name: Read the existing declared response policy without running its writer
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/../pharos_access/defaults/main.yml"
+    name: qa_failed_policy_defaults
+  when: keycloak_qa_failed_policy_control == 'V10.6.1'
+
+- name: Require bounded unambiguous custom response policies
+  ansible.builtin.assert:
+    that:
+      - item.json[field] | type_debug == 'list'
+      - item.json[field] | length <= 128
+      - item.json[field] | selectattr('name', 'equalto', 'pharos-response-types') | list | length <= 1
+  loop: "{{ qa_failed_policy_current.results }}"
+  vars:
+    field: "{{ 'profiles' if loop_index == 0 else 'policies' }}"
+  loop_control:
+    index_var: loop_index
+  when: keycloak_qa_failed_policy_control == 'V10.6.1'
+  no_log: true
+
+- name: Retain only the selected owned policy values
+  ansible.builtin.set_fact:
+    qa_failed_policy_before: "{{ {'offlineSessionMaxLifespanEnabled': current.offlineSessionMaxLifespanEnabled | default(false), 'offlineSessionMaxLifespan': current.offlineSessionMaxLifespan} if keycloak_qa_failed_policy_control == 'V10.4.8' else {'client_id': current[0].id, 'consentRequired': current[0].consentRequired | default(false)} if keycloak_qa_failed_policy_control == 'V10.7.1' else qa_failed_policy_current.results | map(attribute='json') | list }}"
+    qa_failed_policy_after: "{{ {'offlineSessionMaxLifespanEnabled': true, 'offlineSessionMaxLifespan': current.offlineSessionMaxLifespan} if keycloak_qa_failed_policy_control == 'V10.4.8' else {'consentRequired': true} if keycloak_qa_failed_policy_control == 'V10.7.1' else qa_failed_policy_defaults.pharos_access_oidc_response_policy }}"
+  vars:
+    current: "{{ qa_failed_policy_current.results[0].json }}"
+  no_log: true
+
+- name: Bind the selected control and current policy to the proposed change
+  ansible.builtin.set_fact:
+    qa_failed_policy_plan_sha256: "{{ [keycloak_qa_failed_policy_control, qa_failed_policy_before, qa_failed_policy_after] | to_json(sort_keys=true) | hash('sha256') }}"
+  no_log: true
+
+- name: Report the bounded issuer policy plan
+  ansible.builtin.debug:
+    msg:
+      realm: pharos-access-qa
+      control: "{{ keycloak_qa_failed_policy_control }}"
+      proposed: "{{ qa_failed_policy_after }}"
+      plan_sha256: "{{ qa_failed_policy_plan_sha256 }}"
+
+- name: Apply only the unchanged coordinator-approved policy
+  when: keycloak_qa_audit_apply | default(false) | bool and not ansible_check_mode
+  block:
+    - name: Require the exact coordinator lease
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/bin/pharos_qa_coordinator.py", guard, --kind, keycloak, --artifact, "{{ keycloak_qa_audit_artifact }}"]
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      register: qa_failed_policy_lease
+
+    - name: Reject a changed selected policy before writing
+      ansible.builtin.assert:
+        that:
+          - (qa_failed_policy_lease.stdout | from_json).plan_sha256 == qa_failed_policy_plan_sha256
+
+    - name: Enable only the existing absolute offline lifetime
+      ansible.builtin.uri:
+        url: "{{ keycloak_hostname }}/admin/realms/pharos-access-qa"
+        method: PUT
+        headers:
+          Authorization: "Bearer {{ proof_iam_admin.json.access_token }}"
+        body_format: json
+        body: "{{ qa_failed_policy_after }}"
+        follow_redirects: none
+        status_code: 204
+      when:
+        - keycloak_qa_failed_policy_control == 'V10.4.8'
+        - qa_failed_policy_before != qa_failed_policy_after
+      no_log: true
+
+    - name: Require consent only for the registered Pharos client
+      ansible.builtin.uri:
+        url: "{{ keycloak_hostname }}/admin/realms/pharos-access-qa/clients/{{ qa_failed_policy_before.client_id }}"
+        method: PUT
+        headers:
+          Authorization: "Bearer {{ proof_iam_admin.json.access_token }}"
+        body_format: json
+        body: "{{ qa_failed_policy_after }}"
+        follow_redirects: none
+        status_code: 204
+      when:
+        - keycloak_qa_failed_policy_control == 'V10.7.1'
+        - not qa_failed_policy_before.consentRequired
+      no_log: true
+
+    - name: Reuse only the declared response-policy merge
+      ansible.builtin.include_role:
+        name: pharos_access
+        tasks_from: qa_oidc_response_policy.yml
+      vars:
+        pharos_access_admin: "{{ proof_iam_admin }}"
+      when: keycloak_qa_failed_policy_control == 'V10.6.1'
+
+    - name: Read back only the policy documents consumed by this operation
+      ansible.builtin.uri:
+        url: "{{ keycloak_hostname }}/admin/realms/pharos-access-qa{{ item.item }}"
+        headers:
+          Authorization: "Bearer {{ proof_iam_admin.json.access_token }}"
+        follow_redirects: none
+        return_content: true
+      loop: "{{ qa_failed_policy_current.results }}"
+      register: qa_failed_policy_verified
+      no_log: true
+
+    - name: Require the selected policy to persist
+      ansible.builtin.assert:
+        that:
+          - current.offlineSessionMaxLifespanEnabled == true
+          - current.offlineSessionMaxLifespan == qa_failed_policy_before.offlineSessionMaxLifespan
+      vars:
+        current: "{{ qa_failed_policy_verified.results[0].json }}"
+      when: keycloak_qa_failed_policy_control == 'V10.4.8'
+      no_log: true
+
+    - name: Require the registered client consent flag to persist
+      ansible.builtin.assert:
+        that:
+          - current | length == 1
+          - current[0].id == qa_failed_policy_before.client_id
+          - current[0].consentRequired == true
+      vars:
+        current: "{{ qa_failed_policy_verified.results[0].json }}"
+      when: keycloak_qa_failed_policy_control == 'V10.7.1'
+      no_log: true
+
+    - name: Require the declared response profile and binding to persist
+      ansible.builtin.assert:
+        that:
+          - item.json[field] | selectattr('name', 'equalto', 'pharos-response-types') | list == qa_failed_policy_after[field]
+      loop: "{{ qa_failed_policy_verified.results }}"
+      vars:
+        field: "{{ 'profiles' if loop_index == 0 else 'policies' }}"
+      loop_control:
+        index_var: loop_index
+      when: keycloak_qa_failed_policy_control == 'V10.6.1'
+      no_log: true

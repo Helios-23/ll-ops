@@ -475,10 +475,15 @@ def deploy_keycloak(args, state):
         command = ['ansible-playbook', 'keycloak.yml', '-l', 'web0', '-t', 'keycloak', '--extra-vars']
         signing_only=getattr(args,'rsa4096_signing',False)
         service_only=getattr(args,'service_clients',False)
-        if (signing_only or service_only) and (signing_only and service_only or getattr(args,'provider',None) or getattr(args,'validation',None)):
-            raise ValueError('The signing-key prerequisite must be separate from provider or audit changes.')
-        variables = {'keycloak_qa_audit_only': not (signing_only or service_only),
-                     'keycloak_qa_signing_only':signing_only,'keycloak_qa_service_clients_only':service_only}
+        policy=getattr(args,'issuer_policy',None)
+        if policy is not None and policy not in {'V10.4.8','V10.6.1','V10.7.1'}:
+            raise ValueError('Select one supported failed issuer policy control.')
+        scoped=bool(signing_only or service_only or policy)
+        if scoped and (sum(map(bool,(signing_only,service_only,policy)))!=1 or getattr(args,'provider',None) or getattr(args,'validation',None)):
+            raise ValueError('A scoped issuer operation must be separate from provider or audit changes.')
+        variables = {'keycloak_qa_audit_only': not scoped,
+                     'keycloak_qa_signing_only':signing_only,'keycloak_qa_service_clients_only':service_only,
+                     'keycloak_qa_failed_policy_only':bool(policy),'keycloak_qa_failed_policy_control':policy or ''}
         if getattr(args, 'provider', None):
             variables.update(keycloak_release(ops, revision, args))
         elif getattr(args, 'validation', None):
@@ -510,10 +515,11 @@ def deploy_keycloak(args, state):
             result = dict(batch=batch, revision=revision, plan_sha256=args.apply, status='verified')
             if signing_only:result.update(scope='issuer-signing-key',rsa_bits=4096)
             if service_only:result.update(scope='access-service-clients',introspection_verified=True)
+            if policy:result.update(scope='issuer-policy',control=policy)
             if 'keycloak_qa_audit_candidate' in variables:
                 result.update(provider_sha256=variables['keycloak_qa_audit_candidate'],
                               previous_sha256=variables['keycloak_qa_audit_baseline'])
-            write(state / ('deployed-keycloak-service-clients.json' if service_only else 'deployed-keycloak-signing.json' if signing_only else 'deployed-keycloak.json'), result)
+            write(state / ('deployed-keycloak-policy-'+policy.lower().replace('.','-')+'.json' if policy else 'deployed-keycloak-service-clients.json' if service_only else 'deployed-keycloak-signing.json' if signing_only else 'deployed-keycloak.json'), result)
             return result
         finally:
             (state / 'active.json').unlink(missing_ok=True)
@@ -1120,6 +1126,7 @@ def main():
     sub.add_argument('--validation', type=Path, help='Source-bound local provider smoke receipt.')
     sub.add_argument('--rsa4096-signing',action='store_true',help='Plan or create only the RSA 4096 QA signing-key prerequisite.')
     sub.add_argument('--service-clients',action='store_true',help='Plan or reconcile only the existing Access service credential purposes.')
+    sub.add_argument('--issuer-policy',choices=['V10.4.8','V10.6.1','V10.7.1'],help='Plan or reconcile only one failed QA issuer policy, retaining the current provider and service.')
     sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
     sub.add_argument('--owner-no-validation-reason', help='Use only for an explicit owner instruction to deploy this web0 QA batch without tests or validation; the report must say not-run.')
     sub=commands.add_parser('recover-runtime',help='Restore an exact retained successful runtime after an outage.')

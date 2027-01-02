@@ -8,9 +8,18 @@
     keycloak_qa_provider_only: false
     keycloak_qa_signing_only: false
     keycloak_qa_service_clients_only: false
+    keycloak_qa_failed_policy_only: false
     keycloak_docker_only: false
   tags: keycloak
   tasks:
+    - name: Manage only the selected failed QA issuer policy
+      when: keycloak_qa_failed_policy_only | bool
+      block:
+        - ansible.builtin.include_role:
+            name: keycloak
+            tasks_from: qa_failed_policy
+        - ansible.builtin.meta: end_play
+
     - name: Manage only the Access service-client prerequisite
       when: keycloak_qa_service_clients_only | bool
       block:
