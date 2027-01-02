@@ -34,7 +34,7 @@ was_active=0
 if /usr/bin/systemctl is-active --quiet pharos; then was_active=1; fi
 /usr/bin/systemctl try-restart pharos
 if [ "$was_active" -eq 1 ]; then
-    /usr/bin/curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
+    /usr/bin/curl --fail --silent --show-error --proto '=https' --tlsv1.3 --tls-max 1.3 \
 {% if pharos_use_socket %}
         --unix-socket '{{ pharos_socket_path }}' \
 {% else %}

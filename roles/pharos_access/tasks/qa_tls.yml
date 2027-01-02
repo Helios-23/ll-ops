@@ -1,0 +1,52 @@
+- name: Retain the exact Access transport inputs before activation
+  when: pharos_qa_access_phase == 'stage'
+  block:
+    - name: Create the private transport recovery directory
+      ansible.builtin.file:
+        path: "/etc/pharos-access/qa-transport/{{ qa_access_release.sha256 }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+    - name: Preserve incumbent configuration without replacing an existing recovery copy
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "/etc/pharos-access/qa-transport/{{ qa_access_release.sha256 }}/{{ item.name }}"
+        remote_src: true
+        force: false
+        owner: root
+        group: root
+        mode: '0600'
+      loop:
+        - {src: /etc/pharos-access/runtime.conf, name: runtime.conf}
+        - {src: /etc/nginx/sites-enabled/access.llight.io.conf, name: nginx.conf}
+    - name: Prepare native certificate custody and renewal
+      ansible.builtin.include_tasks: native_tls_material.yml
+
+- name: Select TLS-only Access configuration
+  when: pharos_qa_access_phase == 'activate'
+  ansible.builtin.lineinfile:
+    path: /etc/pharos-access/runtime.conf
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+    owner: root
+    group: pharos-access
+    mode: '0640'
+  loop:
+    - {key: listener_tls_certificate, value: /etc/pharos-access/tls/fullchain.pem}
+    - {key: listener_tls_private_key, value: /etc/pharos-access/tls/privkey.pem}
+  no_log: true
+
+- name: Restore the exact incumbent transport inputs before binary recovery
+  when: pharos_qa_access_phase == 'recover'
+  ansible.builtin.copy:
+    src: "/etc/pharos-access/qa-transport/{{ qa_access_recovery.sha256 }}/{{ item.name }}"
+    dest: "{{ item.dest }}"
+    remote_src: true
+    owner: root
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {name: runtime.conf, dest: /etc/pharos-access/runtime.conf, group: pharos-access, mode: '0640'}
+    - {name: nginx.conf, dest: /etc/nginx/sites-enabled/access.llight.io.conf, group: root, mode: '0644'}
+  no_log: true

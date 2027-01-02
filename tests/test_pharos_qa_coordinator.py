@@ -81,6 +81,40 @@ class CoordinatorTests(unittest.TestCase):
             with self.assertRaises(ValueError):c.deploy_keycloak(args,self.state)
             execute.assert_not_called()
 
+    def test_management_provider_can_change_only_its_health_entry(self):
+        from zipfile import ZipFile
+        baseline=self.root/'old.jar';candidate=self.root/'new.jar'
+        retained={'META-INF/services/org.keycloak.events.EventListenerProviderFactory':b'audit',
+                  'io/llight/keycloak/qa/ExistingAudit.class':b'retained bytecode'}
+        def archive(path,rows):
+            with ZipFile(path,'w') as stream:
+                for name,raw in rows.items():stream.writestr(name,raw)
+        archive(baseline,retained)
+        current=dict(retained,**{'io/llight/keycloak/qa/QaManagementHealth.class':b'health bytecode'})
+        archive(candidate,current)
+        c.management_provider_delta(baseline,candidate,c.digest(baseline),c.digest(candidate))
+        current['io/llight/keycloak/qa/ExistingAudit.class']=b'changed'
+        archive(candidate,current)
+        with self.assertRaises(ValueError):
+            c.management_provider_delta(baseline,candidate,c.digest(baseline),c.digest(candidate))
+
+    def test_access_tls_cutover_requires_its_refusal_phases_and_prevents_downgrade(self):
+        binary=self.root/'access';binary.write_bytes(b'validated Linux access service')
+        frozen=self.root/'frozen';frozen.mkdir()
+        self.state.mkdir(exist_ok=True)
+        c.write(self.state/'deployed-keycloak-service-clients.json',dict(introspection_verified=True))
+        receipt=dict(status='pass',source_revision='a'*40,target='linux-x86_64-gnu',
+            binary_sha256=c.digest(binary),baseline_sha256='b'*64,proof_callback_status=303,
+            authenticated_read=True)
+        variables=dict(pharos_qa_access_binary=str(binary),pharos_qa_access_tls13=True)
+        with self.assertRaises(ValueError):
+            c.freeze_access_prerequisite(variables,dict(access_prerequisite=receipt),dict(revision='a'*40),frozen,self.state)
+        receipt['tls13_transport']=dict(tls13_authenticated_ready=True,tls12_protocol_refused=True,plaintext_refused=True)
+        self.assertTrue(c.freeze_access_prerequisite(variables,dict(access_prerequisite=receipt),dict(revision='a'*40),frozen,self.state)['tls13'])
+        c.write(self.state/'deployed-access.json',dict(tls13=True));variables['pharos_qa_access_tls13']=False
+        with self.assertRaises(ValueError):
+            c.freeze_access_prerequisite(variables,dict(access_prerequisite=receipt),dict(revision='a'*40),frozen,self.state)
+
     def test_access_prerequisite_requires_callback_custody_and_exact_binary(self):
         binary=self.root/'access';binary.write_bytes(b'validated Linux access service')
         frozen=self.root/'frozen';frozen.mkdir()

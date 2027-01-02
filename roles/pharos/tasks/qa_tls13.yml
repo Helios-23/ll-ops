@@ -1,0 +1,78 @@
+- name: Require the coordinated TLS runtime lease before changing proxy policy
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/bin/pharos_qa_coordinator.py", guard, --kind, "{{ pharos_qa_tls_lease_kind | default('runtime') }}", --artifact, "{{ pharos_qa_tls_lease_artifact | default(pharos_deploy_package_src | default('')) }}"]
+  environment:
+    PHAROS_QA_COORDINATOR_LEASE: "{{ lookup('env', 'PHAROS_QA_COORDINATOR_LEASE') }}"
+    PHAROS_QA_COORDINATOR_STATE: "{{ lookup('env', 'PHAROS_QA_COORDINATOR_STATE') }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: Retain the existing managed proxy sites before protocol admission
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: [/etc/nginx/sites-available/pharos.llight.io.conf, /etc/nginx/sites-enabled/auth.llight.io.conf, /etc/nginx/sites-enabled/access.llight.io.conf]
+  register: qa_tls13_sites
+  no_log: true
+
+- name: Admit TLS 1.3 before replacing its native consumers
+  block:
+    - name: Enforce TLS 1.3 on the existing managed listeners
+      ansible.builtin.replace:
+        path: "{{ item }}"
+        regexp: '(?m)^([ \t]*)ssl_protocols[ \t]+[^;\n]+;'
+        replace: '\1ssl_protocols TLSv1.3;'
+      loop: [/etc/nginx/sites-available/pharos.llight.io.conf, /etc/nginx/sites-enabled/auth.llight.io.conf, /etc/nginx/sites-enabled/access.llight.io.conf]
+    - name: Enforce TLS 1.3 on existing verified upstream connections
+      ansible.builtin.replace:
+        path: "{{ item }}"
+        regexp: '(?m)^([ \t]*)proxy_ssl_protocols[ \t]+[^;\n]+;'
+        replace: '\1proxy_ssl_protocols TLSv1.3;'
+      loop: [/etc/nginx/sites-available/pharos.llight.io.conf, /etc/nginx/sites-enabled/auth.llight.io.conf, /etc/nginx/sites-enabled/access.llight.io.conf]
+    - name: Supply the explicit upstream protocol where the old configuration inherited defaults
+      ansible.builtin.replace:
+        path: "{{ item }}"
+        regexp: '(?m)^([ \t]*)proxy_ssl_verify on;\n(?![ \t]*proxy_ssl_protocols )'
+        replace: '\1proxy_ssl_verify on;\n\1proxy_ssl_protocols TLSv1.3;\n'
+      loop: [/etc/nginx/sites-available/pharos.llight.io.conf, /etc/nginx/sites-enabled/auth.llight.io.conf, /etc/nginx/sites-enabled/access.llight.io.conf]
+    - name: Reject ordinary plaintext traffic on the managed HTTP listeners
+      ansible.builtin.replace:
+        path: "{{ item }}"
+        regexp: 'return 301 https://(?:\$host|auth\.llight\.io|access\.llight\.io)\$request_uri;'
+        replace: 'return 400;'
+      loop: [/etc/nginx/sites-available/pharos.llight.io.conf, /etc/nginx/sites-enabled/auth.llight.io.conf, /etc/nginx/sites-enabled/access.llight.io.conf]
+    - name: Admit the complete proxy configuration before reloading workers
+      ansible.builtin.command:
+        argv: [nginx, -t]
+      changed_when: false
+    - name: Reload the managed proxy without stopping existing workers
+      ansible.builtin.systemd_service:
+        name: nginx
+        state: reloaded
+    - name: Require ordinary application and issuer responses before replacing binaries
+      ansible.builtin.uri:
+        url: "{{ item }}"
+        status_code: 200
+        timeout: 10
+      loop: [https://proof.llight.io/proof/, https://auth.llight.io/realms/pharos-access-qa/.well-known/openid-configuration, https://access.llight.io/health/ready]
+  rescue:
+    - name: Restore the exact proxy inputs while the incumbent services remain running
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ item.source }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop: "{{ qa_tls13_sites.results }}"
+      no_log: true
+    - name: Admit the retained configuration
+      ansible.builtin.command:
+        argv: [nginx, -t]
+      changed_when: false
+    - name: Restore the incumbent proxy policy
+      ansible.builtin.systemd_service:
+        name: nginx
+        state: reloaded
+    - name: Stop before replacing any service
+      ansible.builtin.fail:
+        msg: TLS 1.3 proxy admission failed; the exact previous sites were restored before runtime replacement.

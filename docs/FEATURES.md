@@ -1,5 +1,7 @@
 # Ops Features
 
+The QA issuer and application proxy enforce TLS 1.3, verified upstream certificates and plaintext rejection. The coordinated issuer transport mode preserves installed authentication and audit components while adding HTTPS readiness. Access listener certificate custody and renewal are deployed with its matched runtime companion.
+
 Compact index of the playbooks, roles, and tags in `ops/`.
 
 The scoped QA OIDC response-policy provider keeps discovery response types aligned with an enabled realm-wide policy. Its archive gate preserves the installed issuer audit components and restricts replacement to the protocol factory and its response-policy and discovery registrations.

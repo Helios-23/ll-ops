@@ -2,6 +2,7 @@
         proxy_ssl_server_name on;
         proxy_ssl_name {{ pharos_auth_gateway_issuer | urlsplit('hostname') }};
         proxy_ssl_verify on;
+        proxy_ssl_protocols TLSv1.3;
         proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
         proxy_ssl_verify_depth 3;
         proxy_http_version 1.1;

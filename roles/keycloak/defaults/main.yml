@@ -35,5 +35,5 @@ keycloak_master_brute_force_policy:
   minimumQuickLoginWaitSeconds: 60
   quickLoginCheckMilliSeconds: 1000
   maxDeltaTimeSeconds: 43200
-# Empty keeps the extension disabled. Set to the verified SHA-256 of the staged provider JAR.
+# Set the verified SHA-256 of the staged provider JAR containing the TLS readiness helper.
 keycloak_qa_provider_digest: ""

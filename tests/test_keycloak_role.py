@@ -317,7 +317,7 @@ keycloak_user_events_total{event="logout",error="",realm="qa",} 9.0
             stack = yaml.safe_load((directory / 'compose.yml').read_text())
             database = stack['services']['database']
             self.assertEqual(database['command'], ['postgres', '-c', 'password_encryption=scram-sha-256',
-                '-c', 'scram_iterations=600000', '-c', 'ssl=on', '-c', 'ssl_min_protocol_version=TLSv1.2',
+                '-c', 'scram_iterations=600000', '-c', 'ssl=on', '-c', 'ssl_min_protocol_version=TLSv1.3', '-c', 'ssl_max_protocol_version=TLSv1.3',
                 '-c', 'ssl_prefer_server_ciphers=on', '-c', 'ssl_cert_file=/etc/postgresql/tls/server.crt',
                 '-c', 'ssl_key_file=/etc/postgresql/tls/server.key', '-c', 'hba_file=/etc/postgresql/tls/pg_hba.conf',
                 '-c', 'ident_file=/etc/postgresql/tls/pg_ident.conf'])
@@ -371,6 +371,7 @@ keycloak_user_events_total{event="logout",error="",realm="qa",} 9.0
                     values = directory / 'values.yml'
                     values.write_text(yaml.safe_dump({
                         'keycloak_hostname': 'https://identity.qa.example.com:8443',
+                        'keycloak_qa_provider_digest': 'a'*64,
                         'keycloak_admin_password': admin, 'keycloak_database_password': database}))
                     values.chmod(0o600)
                     result = subprocess.run(['ansible-playbook', str(play), '-i', str(inventory),
@@ -391,6 +392,7 @@ keycloak_user_events_total{event="logout",error="",realm="qa",} 9.0
             directory.chmod(0o755)
             (directory / 'pharos-password-blacklists').mkdir(mode=0o755)
             provider = os.environ.get('KEYCLOAK_QA_PROVIDER')
+            if not provider:raise RuntimeError('KEYCLOAK_QA_PROVIDER must name the locally validated TLS readiness provider')
             if provider:
                 archive = Path(provider)
                 mounted = directory / 'pharos-qa-providers/pharos-qa-password-reauth.jar'
@@ -402,7 +404,7 @@ keycloak_user_events_total{event="logout",error="",realm="qa",} 9.0
             prepare_database_tls_inputs(directory,values)
             tls = directory / 'tls'
             tls.mkdir()
-            subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+            subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:4096', '-nodes',
                             '-keyout', str(tls / 'privkey.pem'), '-out', str(tls / 'fullchain.pem'),
                             '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost'],
                            check=True, capture_output=True)

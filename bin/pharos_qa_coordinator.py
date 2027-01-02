@@ -406,6 +406,23 @@ def guard(args, state):
     return result
 
 
+def provider_entries(path,expected):
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):raise ValueError('A provider input is not a regular archive.')
+        raw=stream.read(16*1024*1024+1)
+    if len(raw)>16*1024*1024:raise ValueError('The issuer provider exceeds the scoped archive budget.')
+    if hashlib.sha256(raw).hexdigest()!=expected:raise ValueError('The issuer archive changed before its scoped comparison.')
+    try:
+        with ZipFile(BytesIO(raw)) as archive:
+            rows=archive.infolist()
+            if (len(rows)>512 or len({row.filename for row in rows})!=len(rows)
+                or sum(row.file_size for row in rows)>32*1024*1024
+                or any(row.filename.startswith('/') or '\\' in row.filename or '..' in row.filename.split('/') for row in rows)):
+                raise ValueError('The issuer provider inventory is ambiguous or exceeds its budget.')
+            return {row.filename:archive.read(row) for row in rows}
+    except (BadZipFile,RuntimeError) as error:
+        raise ValueError('The issuer provider archive is not readable.') from error
+
 def response_provider_delta(ops,baseline,candidate,baseline_sha256,candidate_sha256=None):
     """Permit only the reviewed protocol factory and its response-policy service registration to change."""
     baseline=Path(baseline);candidate=Path(candidate)
@@ -414,23 +431,7 @@ def response_provider_delta(ops,baseline,candidate,baseline_sha256,candidate_sha
     descriptors=('META-INF/services/org.keycloak.services.clientpolicy.executor.ClientPolicyExecutorProviderFactory',
                  'META-INF/services/org.keycloak.wellknown.WellKnownProviderFactory')
     prefix='io/llight/keycloak/qa/QaPasswordReauthenticationFactory'
-    def entries(path,expected):
-        with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):raise ValueError('A provider input is not a regular archive.')
-            raw=stream.read(16*1024*1024+1)
-        if len(raw)>16*1024*1024:raise ValueError('The issuer provider exceeds the scoped archive budget.')
-        if hashlib.sha256(raw).hexdigest()!=expected:raise ValueError('The issuer archive changed before its scoped comparison.')
-        try:
-            with ZipFile(BytesIO(raw)) as archive:
-                rows=archive.infolist()
-                if (len(rows)>512 or len({row.filename for row in rows})!=len(rows)
-                    or sum(row.file_size for row in rows)>32*1024*1024
-                    or any(row.filename.startswith('/') or '\\' in row.filename or '..' in row.filename.split('/') for row in rows)):
-                    raise ValueError('The issuer provider inventory is ambiguous or exceeds its budget.')
-                return {row.filename:archive.read(row) for row in rows}
-        except (BadZipFile,RuntimeError) as error:
-            raise ValueError('The issuer provider archive is not readable.') from error
-    previous,current=entries(baseline,baseline_sha256),entries(candidate,candidate_sha256 or digest(candidate))
+    previous,current=provider_entries(baseline,baseline_sha256),provider_entries(candidate,candidate_sha256 or digest(candidate))
     if prefix+'.class' not in previous or prefix+'.class' not in current:
         raise ValueError('The response policy requires the retained protocol factory.')
     for descriptor in descriptors:
@@ -446,6 +447,16 @@ def response_provider_delta(ops,baseline,candidate,baseline_sha256,candidate_sha
             raise ValueError('The issuer provider changed outside its response-policy factory.')
 
 
+def management_provider_delta(baseline,candidate,baseline_sha256,candidate_sha256):
+    """Add only the readiness entry; retain every installed authentication and audit byte."""
+    previous=provider_entries(Path(baseline),baseline_sha256)
+    current=provider_entries(Path(candidate),candidate_sha256)
+    helper='io/llight/keycloak/qa/QaManagementHealth.class'
+    if helper not in current or any(previous.get(name)!=current.get(name)
+            for name in previous.keys()|current.keys() if name!=helper):
+        raise ValueError('TLS readiness may change only its standalone helper class.')
+
+
 def keycloak_release(ops, revision, args):
     """Check the local listener build against the committed inventory and smoke receipt."""
     if not args.validation:
@@ -456,12 +467,22 @@ def keycloak_release(ops, revision, args):
     approved = yaml.safe_load((ops / 'group_vars/qa_web/main.yml').read_text())['keycloak_qa_provider_digest']
     if (not re.fullmatch('[a-f0-9]{64}', previous) or previous == candidate or candidate != approved
             or report.get('source_revision') != revision or report.get('provider_sha256') != candidate
-            or report.get('status') != 'pass' or report.get('scope') not in {'issuer-audit-listener','issuer-response-policy'}):
+            or report.get('status') != 'pass' or report.get('scope') not in {'issuer-audit-listener','issuer-response-policy','issuer-transport'}):
         raise ValueError('The validated provider must match the committed QA inventory and source revision.')
+    if bool(getattr(args,'transport',False))!=(report['scope']=='issuer-transport'):
+        raise ValueError('The provider validation scope must match the selected issuer operation.')
     if report['scope']=='issuer-response-policy':
         response_provider_delta(ops,report['baseline_provider'],args.provider,previous,candidate)
         return dict(keycloak_qa_audit_baseline=previous,keycloak_qa_audit_candidate=candidate,
                     keycloak_qa_provider_only=True)
+    if report['scope']=='issuer-transport':
+        if not getattr(args,'transport',False) or report.get('control')!='V12.3.1' or not all(
+                report.get(key) is True for key in ('tls13_connections_only','tls12_refused','plaintext_refused',
+                                                   'authenticated_login','https_readiness')):
+            raise ValueError('Issuer transport requires its exact local TLS and readiness observations.')
+        management_provider_delta(report['baseline_provider'],args.provider,previous,candidate)
+        return dict(keycloak_qa_audit_baseline=previous,keycloak_qa_audit_candidate=candidate,
+                    keycloak_qa_transport_only=True)
     return dict(keycloak_qa_audit_baseline=previous, keycloak_qa_audit_candidate=candidate)
 
 
@@ -478,14 +499,19 @@ def deploy_keycloak(args, state):
         signing_only=getattr(args,'rsa4096_signing',False)
         service_only=getattr(args,'service_clients',False)
         policy=getattr(args,'issuer_policy',None)
+        transport=getattr(args,'transport',False)
         if policy is not None and policy not in {'V10.4.8','V10.6.1','V10.7.1'}:
             raise ValueError('Select one supported failed issuer policy control.')
-        scoped=bool(signing_only or service_only or policy)
-        if scoped and (sum(map(bool,(signing_only,service_only,policy)))!=1 or getattr(args,'provider',None) or getattr(args,'validation',None)):
+        scoped=bool(signing_only or service_only or policy or transport)
+        if scoped and (sum(map(bool,(signing_only,service_only,policy,transport)))!=1
+                or not transport and (getattr(args,'provider',None) or getattr(args,'validation',None))):
             raise ValueError('A scoped issuer operation must be separate from provider or audit changes.')
+        if transport and (not getattr(args,'provider',None) or not getattr(args,'validation',None)):
+            raise ValueError('Issuer transport requires the locally validated readiness provider.')
         variables = {'keycloak_qa_audit_only': not scoped,
                      'keycloak_qa_signing_only':signing_only,'keycloak_qa_service_clients_only':service_only,
-                     'keycloak_qa_failed_policy_only':bool(policy),'keycloak_qa_failed_policy_control':policy or ''}
+                     'keycloak_qa_failed_policy_only':bool(policy),'keycloak_qa_failed_policy_control':policy or '',
+                     'keycloak_qa_transport_only':transport}
         if policy:
             deployed=read(state/'deployed-keycloak.json',{})
             if deployed.get('status')!='verified' or not re.fullmatch(r'[a-f0-9]{64}',str(deployed.get('provider_sha256',''))):
@@ -523,6 +549,7 @@ def deploy_keycloak(args, state):
             if signing_only:result.update(scope='issuer-signing-key',rsa_bits=4096)
             if service_only:result.update(scope='access-service-clients',introspection_verified=True)
             if policy:result.update(scope='issuer-policy',control=policy)
+            if transport:result.update(scope='issuer-transport',control='V12.3.1',minimum_tls='TLSv1.3')
             if 'keycloak_qa_audit_candidate' in variables:
                 result.update(provider_sha256=variables['keycloak_qa_audit_candidate'],
                               previous_sha256=variables['keycloak_qa_audit_baseline'])
@@ -672,13 +699,19 @@ def freeze_access_prerequisite(variables, report, candidate, frozen, state):
             or not re.fullmatch(r'[a-f0-9]{64}', receipt.get('baseline_sha256', ''))
             or read(state / 'deployed-keycloak-service-clients.json', {}).get('introspection_verified') is not True):
         raise ValueError('Access prerequisite requires its exact Linux callback gate and coordinated service clients.')
+    tls13=variables.get('pharos_qa_access_tls13',False)
+    if read(state/'deployed-access.json',{}).get('tls13') and not tls13:
+        raise ValueError('An Access replacement must retain the deployed TLS 1.3 transport.')
+    if tls13 and not all(receipt.get('tls13_transport',{}).get(key) is True for key in
+            ('tls13_authenticated_ready','tls12_protocol_refused','plaintext_refused')):
+        raise ValueError('Access TLS cutover requires its actual TLS 1.3 and plaintext refusal observations.')
     target = (frozen / 'pharos_access_service').resolve()
     shutil.copyfile(binary, target)
     target.chmod(0o400)
     if digest(target) != sha:
         raise ValueError('Frozen Access prerequisite changed.')
     variables['pharos_qa_access_binary'] = str(target)
-    return dict(binary=str(target), sha256=sha, baseline_sha256=receipt['baseline_sha256'])
+    return dict(binary=str(target), sha256=sha, baseline_sha256=receipt['baseline_sha256'],tls13=bool(tls13))
 
 
 def deploy(args, state):
@@ -739,6 +772,13 @@ def deploy(args, state):
                     or report.get('application_hosts_sha256') != digest(declaration)):
                 raise ValueError('Runtime collector hosts must match the validated Terraform and Ansible declaration.')
         access = freeze_access_prerequisite(variables, report, candidate, frozen, state) if args.kind == 'runtime' else None
+        if variables.get('pharos_qa_tls13'):
+            issuer=read(state/'deployed-keycloak.json',{})
+            if (args.kind!='runtime' or not access or not access['tls13']
+                    or issuer.get('scope')!='issuer-transport' or issuer.get('minimum_tls')!='TLSv1.3'
+                    or report.get('tls13_proxy',{}).get('verified_upstream') is not True
+                    or report.get('tls13_proxy',{}).get('untrusted_upstream_refused') is not True):
+                raise ValueError('TLS 1.3 runtime promotion requires the coordinated issuer, Access and actual proxy verifier gate.')
         if variables.get('pharos_qa_configure_application_hosts') and not access:
             raise ValueError('Hostname promotion requires the matched Access service prerequisite.')
         dns = hostname_plan(ops, variables, report, frozen, Path(candidate['repo']))
@@ -841,6 +881,7 @@ def recover_runtime(args,state):
         write(frozen/'validation.json',read(state/args.batch/'validation.json'))
         access = read(state / 'access-retention.json', read(state / 'deployed-access.json', {}))
         access_recovery = {key: access[key] for key in ('sha256', 'baseline_sha256')} if access.get('baseline_sha256') and access.get('revision') != candidate['revision'] else None
+        if access_recovery:access_recovery['tls13']=access.get('tls13',False)
         if access_recovery: variables['pharos_qa_access_recovery'] = True
         write(frozen/'vars.json',variables)
         binding=freeze_runtime_inputs(candidate,variables,frozen)
@@ -1189,6 +1230,7 @@ def main():
     sub.add_argument('--validation', type=Path, help='Source-bound local provider smoke receipt.')
     sub.add_argument('--rsa4096-signing',action='store_true',help='Plan or create only the RSA 4096 QA signing-key prerequisite.')
     sub.add_argument('--service-clients',action='store_true',help='Plan or reconcile only the existing Access service credential purposes.')
+    sub.add_argument('--transport',action='store_true',help='Plan or apply the validated TLS 1.3 issuer/database transport prerequisite.')
     sub.add_argument('--issuer-policy',choices=['V10.4.8','V10.6.1','V10.7.1'],help='Plan or reconcile only one failed QA issuer policy, retaining the current provider and service.')
     sub = commands.add_parser('deploy'); sub.add_argument('--batch', required=True); sub.add_argument('--kind', choices=['app', 'runtime'], required=True); sub.add_argument('--vars', required=True); sub.add_argument('--validation', required=True); sub.add_argument('--ops', default=str(Path(__file__).resolve().parents[1])); sub.add_argument('--ansible', default='ansible-playbook')
     sub.add_argument('--owner-no-validation-reason', help='Use only for an explicit owner instruction to deploy this web0 QA batch without tests or validation; the report must say not-run.')

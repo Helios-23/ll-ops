@@ -1,6 +1,7 @@
 - name: Require distinct absolute issuer database certificate custody
   ansible.builtin.assert:
     that:
+      - keycloak_database_tls_application_user | default('keycloak_app') in ['keycloak', 'keycloak_app']
       - keycloak_database_ca_directory is match('^/[A-Za-z0-9_./-]+$')
       - keycloak_database_tls_directory is match('^/[A-Za-z0-9_./-]+$')
       - "'//' not in keycloak_database_ca_directory and '//' not in keycloak_database_tls_directory"
@@ -73,9 +74,7 @@
       - req
       - -x509
       - -newkey
-      - ec
-      - -pkeyopt
-      - ec_paramgen_curve:P-256
+      - rsa:4096
       - -nodes
       - -sha256
       - -days
@@ -100,9 +99,7 @@
       - req
       - -new
       - -newkey
-      - ec
-      - -pkeyopt
-      - ec_paramgen_curve:P-256
+      - rsa:4096
       - -nodes
       - -sha256
       - -subj
@@ -170,7 +167,7 @@
     owner: "{{ keycloak_database_uid }}"
     group: "{{ keycloak_database_gid }}"
     mode: '0644'
-  notify: Restart Keycloak service
+  notify: "{{ [] if keycloak_qa_transport_only | default(false) | bool else ['Restart Keycloak service'] }}"
 
 - name: Require the retained issuer database certificate to match its trust root and DNS name
   ansible.builtin.command:
@@ -194,12 +191,12 @@
       local all keycloak peer map=issuer_maintenance
       local all all reject
       hostnossl all all all reject
-      hostssl keycloak keycloak_app all scram-sha-256
+      hostssl keycloak {{ keycloak_database_tls_application_user | default('keycloak_app') }} all scram-sha-256
       hostssl all all all reject
     owner: "{{ keycloak_database_uid }}"
     group: "{{ keycloak_database_gid }}"
     mode: '0640'
-  notify: Restart Keycloak service
+  notify: "{{ [] if keycloak_qa_transport_only | default(false) | bool else ['Restart Keycloak service'] }}"
 
 - name: Bind retained database maintenance to container operating-system identities
   ansible.builtin.copy:
@@ -210,4 +207,4 @@
     owner: "{{ keycloak_database_uid }}"
     group: "{{ keycloak_database_gid }}"
     mode: '0640'
-  notify: Restart Keycloak service
+  notify: "{{ [] if keycloak_qa_transport_only | default(false) | bool else ['Restart Keycloak service'] }}"

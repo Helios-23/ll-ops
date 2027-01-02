@@ -2,13 +2,14 @@
 """Validate the deployed auth tenant without printing credentials or tokens."""
 import argparse
 from datetime import datetime, timezone
-from http.client import HTTPConnection
+from http.client import HTTPSConnection
 import json
 import os
 import re
 from pathlib import Path
 import secrets
 import ssl
+import socket
 import urllib.parse
 import urllib.request
 from uuid import uuid4
@@ -41,7 +42,14 @@ def login_metrics(raw):
 
 
 def capture_login_metrics():
-    connection = HTTPConnection('127.0.0.1', 9000, timeout=10)
+    context=ssl.create_default_context()
+    context.minimum_version=context.maximum_version=ssl.TLSVersion.TLSv1_3
+    class ManagementConnection(HTTPSConnection):
+        def connect(self):
+            plain=socket.create_connection(('127.0.0.1',9000),timeout=self.timeout)
+            try:self.sock=context.wrap_socket(plain,server_hostname='auth.llight.io')
+            except BaseException:plain.close();raise
+    connection=ManagementConnection('auth.llight.io',9000,timeout=10,context=context)
     try:
         connection.request('GET', '/metrics')
         response = connection.getresponse()

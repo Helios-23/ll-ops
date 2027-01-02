@@ -1,0 +1,24 @@
+- name: Create the dedicated native certificate directory
+  ansible.builtin.file:
+    path: /etc/pharos-access/tls
+    state: directory
+    owner: root
+    group: pharos-access
+    mode: '0750'
+- name: Install the retained Access certificate and key for the native listener
+  ansible.builtin.copy:
+    src: "/etc/letsencrypt/live/access.llight.io/{{ item }}"
+    dest: "/etc/pharos-access/tls/{{ item }}"
+    remote_src: true
+    owner: root
+    group: pharos-access
+    mode: '0640'
+  loop: [fullchain.pem, privkey.pem]
+  no_log: true
+- name: Install certificate renewal with native listener recovery
+  ansible.builtin.template:
+    src: renew-listener-tls.j2
+    dest: /etc/letsencrypt/renewal-hooks/deploy/pharos-access
+    owner: root
+    group: root
+    mode: '0755'

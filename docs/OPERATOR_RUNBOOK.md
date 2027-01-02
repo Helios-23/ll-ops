@@ -660,6 +660,16 @@ Nginx sampling includes a trailing-minute request count from readable, timestamp
 
 ## Consolidated Proof QA deployments
 
+### TLS 1.3 issuer and proxy transport
+
+Use `pharos_qa_coordinator.py deploy-keycloak --transport --provider <validated-jar> --validation <issuer-transport.json>` to plan the existing QA issuer transport update, then repeat it with `--apply <printed-plan-sha256>`. The report binds the committed Ops revision, candidate and baseline provider checksums, actual TLS 1.3 database sessions, TLS 1.2 and plaintext refusal, authenticated login and HTTPS readiness. The archive boundary permits only the standalone readiness class to change; authentication and audit entries remain identical. The plan binds the retained Compose, private environment, provider and current proxy configuration. It preserves database volumes, maintenance credentials, application data and unrelated settings.
+
+This operation admits TLS 1.3 on the existing managed proxy sites before restarting the issuer, creates RSA 4096 database certificate material only when absent, enables TLS-only PostgreSQL admission and requires `sslmode=verify-full` with the mounted issuer CA. It retains the existing database username, password, object ownership and data while recreating only the database transport and Keycloak. Management readiness and Prometheus login counters use verified HTTPS over TLS 1.3. Missing certificate or readiness-provider inputs stop the operation before service changes. A rejected transition restores retained configuration and provider bytes before restarting the previous services.
+
+For the matched native rollout, set `pharos_qa_tls13=true`, `pharos_qa_access_tls13=true` and `pharos_qa_access_binary` in the normal coordinated runtime variables. The report also requires the actual trusted and untrusted upstream proxy observations, the exact Linux Access binary and authenticated Proof callback, and Access TLS 1.3 readiness with TLS 1.2 and plaintext refusal. The issuer transport operation must already be recorded as verified. Runtime promotion retains installed app bundles. It stages Access certificate material privately, preserves its exact configuration and proxy recovery copies, activates its TLS listener, then reloads the matching verified HTTPS upstream. Recovery restores the previous Access configuration, proxy and binary together. Renewal stages the existing certificate and key, restarts the native listener, checks verified TLS 1.3 readiness and restores the retained pair on failure.
+
+The local gate requires a local Nginx executable or cached image for the upstream certificate-refusal observation. Do not substitute a remote result or download a hosted build. Application HTTP listeners reject ordinary plaintext traffic; dedicated ACME challenge locations remain available for certificate renewal.
+
 Collector promotion now imports the freshly frozen assessment engine before publishing its release pointer. After a failed reload, `recover-collectors --runner-state <state> --reason <reason>` restores only the last checksum-verified frozen collector receipt, preserving enrollment, signing keys and app/runtime artifacts. Restart the existing enrolled runner with its saved configuration after recovery.
 
 

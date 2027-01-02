@@ -216,6 +216,12 @@
     pharos_qa_access_phase: stage
   when: pharos_qa_access_binary | default('') | length > 0
 
+- name: Admit the coordinated TLS 1.3 proxy before replacing its native consumers
+  ansible.builtin.include_role:
+    name: pharos
+    tasks_from: qa_tls13.yml
+  when: pharos_qa_tls13 | default(false) | bool
+
 - name: Stop existing Pharos services before runtime package installation
   ansible.builtin.systemd:
     name: "{{ item }}"

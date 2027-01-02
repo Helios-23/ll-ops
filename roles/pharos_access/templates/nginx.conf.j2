@@ -11,7 +11,7 @@ server {
     }
     location / {
 {% if pharos_access_tls %}
-        return 301 https://{{ pharos_access_hostname }}$request_uri;
+        return 400;
 {% else %}
         return 404;
 {% endif %}
@@ -23,12 +23,18 @@ server {
     server_name {{ pharos_access_hostname }};
     ssl_certificate /etc/letsencrypt/live/{{ pharos_access_hostname }}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/{{ pharos_access_hostname }}/privkey.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_protocols TLSv1.3;
     client_max_body_size 64k;
     access_log /var/log/nginx/pharos-access.access.log pharos_access_safe;
     error_log /var/log/nginx/pharos-access.error.log crit;
     location / {
-        proxy_pass http://127.0.0.1:7624;
+        proxy_pass https://127.0.0.1:7624;
+        proxy_ssl_server_name on;
+        proxy_ssl_name {{ pharos_access_hostname }};
+        proxy_ssl_verify on;
+        proxy_ssl_protocols TLSv1.3;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_ssl_verify_depth 3;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host {{ pharos_access_hostname }};

@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+# Install renewed material and orchestrate the native listener; TLS remains native.
+[ "${RENEWED_LINEAGE:-}" = /etc/letsencrypt/live/access.llight.io ] || exit 0
+tls_dir=/etc/pharos-access/tls
+stage=$(mktemp -d "$tls_dir/.renew-XXXXXXXX")
+published=0
+success=0
+cleanup() {
+    status=$?
+    if [ "$published" -eq 1 ] && [ "$success" -eq 0 ]; then
+        /usr/bin/install -o root -g pharos-access -m 0640 "$stage/previous.crt" "$tls_dir/fullchain.pem"
+        /usr/bin/install -o root -g pharos-access -m 0640 "$stage/previous.key" "$tls_dir/privkey.pem"
+        /bin/systemctl try-restart pharos-access.service || true
+    fi
+    rm -f -- "$stage/previous.crt" "$stage/previous.key" "$stage/fullchain.pem" "$stage/privkey.pem"
+    rmdir -- "$stage"
+    exit "$status"
+}
+trap cleanup EXIT
+/usr/bin/install -m 0600 "$tls_dir/fullchain.pem" "$stage/previous.crt"
+/usr/bin/install -m 0600 "$tls_dir/privkey.pem" "$stage/previous.key"
+/usr/bin/install -o root -g pharos-access -m 0640 "$RENEWED_LINEAGE/fullchain.pem" "$stage/fullchain.pem"
+/usr/bin/install -o root -g pharos-access -m 0640 "$RENEWED_LINEAGE/privkey.pem" "$stage/privkey.pem"
+/usr/bin/openssl x509 -in "$stage/fullchain.pem" -noout -checkend 0 -checkhost access.llight.io >/dev/null
+published=1
+mv -f -- "$stage/fullchain.pem" "$tls_dir/fullchain.pem"
+mv -f -- "$stage/privkey.pem" "$tls_dir/privkey.pem"
+/bin/systemctl try-restart pharos-access.service
+/usr/bin/curl --fail --silent --show-error --max-time 10 --proto '=https' --tlsv1.3 --tls-max 1.3 \
+    --connect-to access.llight.io:443:127.0.0.1:7624 https://access.llight.io/health/ready --output /dev/null
+/usr/sbin/nginx -t
+/bin/systemctl reload nginx
+success=1

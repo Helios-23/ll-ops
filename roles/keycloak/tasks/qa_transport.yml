@@ -1,0 +1,131 @@
+- name: Limit transport changes to the existing QA issuer
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'web0'
+      - groups['qa_web'] == ['web0']
+      - keycloak_directory == '/opt/keycloak'
+      - keycloak_hostname == 'https://auth.llight.io'
+      - keycloak_qa_audit_candidate == keycloak_qa_provider_digest
+      - keycloak_qa_audit_baseline is match('^[a-f0-9]{64}$')
+
+- name: Read the existing Compose declaration for a preserved transport update
+  ansible.builtin.slurp:
+    src: /opt/keycloak/compose.yml
+  register: qa_transport_compose
+  no_log: true
+
+- name: Preserve the exact installed service images
+  ansible.builtin.assert:
+    that:
+      - (qa_transport_compose.content | b64decode | from_yaml).services.keycloak.image == keycloak_image
+      - (qa_transport_compose.content | b64decode | from_yaml).services.database.image == keycloak_postgres_image
+  no_log: true
+
+- name: Confirm the running provider matches the retained baseline
+  ansible.builtin.command:
+    argv: [docker, exec, keycloak-keycloak-1, sha256sum, /opt/keycloak/providers/pharos-qa-password-reauth.jar]
+  register: qa_transport_provider
+  changed_when: false
+  failed_when: qa_transport_provider.stdout.split() | first != keycloak_qa_audit_baseline
+
+- name: Bind the current proxy configuration before TLS-only admission
+  ansible.builtin.command:
+    argv: [nginx, -T]
+  register: qa_transport_proxy
+  changed_when: false
+  no_log: true
+
+- name: Plan the exact TLS-only issuer configuration without exposing its values
+  keycloak_tls_transport:
+    mode: plan
+    compose: "{{ qa_transport_compose.content | b64decode | from_yaml }}"
+    compose_sha: "{{ qa_transport_compose.content | b64decode | hash('sha256') }}"
+    baseline: "{{ keycloak_qa_audit_baseline }}"
+    candidate: "{{ keycloak_qa_audit_candidate }}"
+    proxy_sha: "{{ qa_transport_proxy.stdout | hash('sha256') }}"
+  register: qa_transport_plan
+
+- name: Report the bounded issuer transport plan
+  ansible.builtin.debug:
+    msg:
+      scope: issuer-database-and-management-tls13
+      minimum_tls: TLSv1.3
+      database_verification: verify-full
+      plaintext_database_connections: reject
+      existing_data: preserve
+      existing_authentication_and_audit_entries: preserve
+      restart: existing-database-and-keycloak
+      proxy_policy: managed-sites-tls13-with-plaintext-rejection
+      plan_sha256: "{{ qa_transport_plan.plan_sha256 }}"
+
+- name: Apply only the validated issuer transport plan
+  when: keycloak_qa_audit_apply | default(false) | bool and not ansible_check_mode
+  block:
+    - name: Require the transport coordinator lease
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/bin/pharos_qa_coordinator.py", guard, --kind, keycloak, --artifact, "{{ keycloak_qa_audit_artifact }}"]
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      register: qa_transport_lease
+    - name: Reject a changed transport plan or provider before any mutation
+      ansible.builtin.assert:
+        that:
+          - (qa_transport_lease.stdout | from_json).plan_sha256 == qa_transport_plan.plan_sha256
+          - (qa_transport_lease.stdout | from_json).provider_sha256 == keycloak_qa_audit_candidate
+    - name: Stage only the locally validated readiness provider
+      ansible.builtin.copy:
+        src: "{{ keycloak_qa_audit_jar }}"
+        dest: "/opt/keycloak/pharos-qa-providers/pharos-qa-password-reauth.jar.{{ keycloak_qa_audit_candidate }}"
+        owner: root
+        group: root
+        mode: '0444'
+    - name: Admit verified TLS 1.3 upstreams before replacing the issuer
+      ansible.builtin.include_role:
+        name: pharos
+        tasks_from: qa_tls13.yml
+      vars:
+        pharos_qa_tls_lease_kind: keycloak
+        pharos_qa_tls_lease_artifact: "{{ keycloak_qa_audit_artifact }}"
+    - name: Prepare the existing database certificate and plaintext-refusal boundary
+      ansible.builtin.include_tasks: database_tls.yml
+      vars:
+        keycloak_database_tls_application_user: "{{ qa_transport_plan.application_user }}"
+    - name: Activate only the planned files while retaining exact rollback copies
+      keycloak_tls_transport:
+        mode: apply
+        compose: "{{ qa_transport_compose.content | b64decode | from_yaml }}"
+        compose_sha: "{{ qa_transport_compose.content | b64decode | hash('sha256') }}"
+        baseline: "{{ keycloak_qa_audit_baseline }}"
+        candidate: "{{ keycloak_qa_audit_candidate }}"
+        proxy_sha: "{{ qa_transport_proxy.stdout | hash('sha256') }}"
+        plan: "{{ qa_transport_plan.plan_sha256 }}"
+    - name: Validate the preserved Compose declaration
+      ansible.builtin.command:
+        argv: [docker, compose, --project-name, keycloak, --file, /opt/keycloak/compose.yml, config, --quiet]
+      changed_when: false
+      no_log: true
+    - name: Admit TLS-only transport without changing the retained database identity or objects
+      ansible.builtin.command:
+        argv: [docker, compose, --project-name, keycloak, --file, /opt/keycloak/compose.yml, up, -d, --wait, --wait-timeout, '120', --pull, never, --no-deps, --force-recreate, database]
+      changed_when: true
+    - name: Recreate only Keycloak after its database is admitted
+      ansible.builtin.command:
+        argv: [docker, compose, --project-name, keycloak, --file, /opt/keycloak/compose.yml, up, -d, --wait, --wait-timeout, '240', --pull, never, --no-deps, --force-recreate, keycloak]
+      changed_when: true
+    - name: Require the public issuer and retained audit listener after the transition
+      ansible.builtin.include_tasks: qa_audit_operator.yml
+  rescue:
+    - name: Restore only the exact retained transport inputs
+      keycloak_tls_transport:
+        mode: restore
+        plan: "{{ qa_transport_plan.plan_sha256 }}"
+      register: qa_transport_restored
+    - name: Restore the previous existing services if files changed
+      ansible.builtin.command:
+        argv: [docker, compose, --project-name, keycloak, --file, /opt/keycloak/compose.yml, up, -d, --wait, --wait-timeout, '240', --pull, never, --force-recreate, database, keycloak]
+      when: qa_transport_restored.changed
+      changed_when: true
+    - name: Report the rejected transition after rollback
+      ansible.builtin.fail:
+        msg: The issuer TLS transition failed; retained service configuration and provider were restored.

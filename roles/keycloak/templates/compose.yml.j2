@@ -5,7 +5,7 @@ services:
     image: {{ keycloak_postgres_image | to_json }}
     pull_policy: never
     command: [postgres, -c, password_encryption=scram-sha-256, -c, scram_iterations=600000,
-              -c, ssl=on, -c, ssl_min_protocol_version=TLSv1.2,
+              -c, ssl=on, -c, ssl_min_protocol_version=TLSv1.3, -c, ssl_max_protocol_version=TLSv1.3,
               -c, ssl_prefer_server_ciphers=on, -c, ssl_cert_file=/etc/postgresql/tls/server.crt,
               -c, ssl_key_file=/etc/postgresql/tls/server.key, -c, hba_file=/etc/postgresql/tls/pg_hba.conf,
               -c, ident_file=/etc/postgresql/tls/pg_ident.conf]
@@ -85,14 +85,14 @@ services:
     healthcheck:
       test:
         - CMD
-        - bash
-        - -ec
-        - >-
-          exec 3<>/dev/tcp/127.0.0.1/9000;
-          printf 'GET /health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3;
-          grep -q '200 OK' <&3
+        - java
+        - -Xms8m
+        - -Xmx32m
+        - -cp
+        - /opt/keycloak/providers/pharos-qa-password-reauth.jar
+        - io.llight.keycloak.qa.QaManagementHealth
       interval: 10s
-      timeout: 5s
+      timeout: 10s
       start_period: 90s
       retries: 18
     stop_grace_period: 60s

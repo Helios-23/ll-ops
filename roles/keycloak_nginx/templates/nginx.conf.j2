@@ -11,7 +11,7 @@ server {
     }
     location / {
 {% if keycloak_nginx_tls %}
-        return 301 https://{{ keycloak_nginx_hostname }}$request_uri;
+        return 400;
 {% else %}
         return 404;
 {% endif %}
@@ -23,7 +23,7 @@ server {
     server_name {{ keycloak_nginx_hostname }};
     ssl_certificate /etc/letsencrypt/live/{{ keycloak_nginx_hostname }}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/{{ keycloak_nginx_hostname }}/privkey.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_protocols TLSv1.3;
     client_max_body_size 2m;
     access_log /var/log/nginx/keycloak.access.log keycloak_safe;
     error_log /var/log/nginx/keycloak.error.log;
@@ -32,6 +32,7 @@ server {
         proxy_ssl_server_name on;
         proxy_ssl_name {{ keycloak_nginx_hostname }};
         proxy_ssl_verify on;
+        proxy_ssl_protocols TLSv1.3;
         proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
         proxy_ssl_verify_depth 3;
         proxy_http_version 1.1;
