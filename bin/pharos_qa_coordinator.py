@@ -938,6 +938,16 @@ def collector_input(name):
         or name == 'scripts/setup_observe.py')
 
 
+def verify_retired_supplied_input(root,name,*,frozen):
+    """Admit only absent archived ASVS Python inputs in a verified frozen toolkit."""
+    if (not frozen or not isinstance(name,str)
+            or re.fullmatch(r'tests/check/ASVSL2/test_asvs_[A-Za-z0-9_]+\.py',name) is None):
+        raise ValueError('Retiring supplied tests requires an exact ASVS Python input in a frozen toolkit.')
+    path=Path(root)/name
+    if path.exists() or path.is_symlink():
+        raise ValueError('The retired supplied test remains in the frozen toolkit: '+name)
+
+
 def retained_runtime_input(source, runtime_revision, revision, name):
     """Recognize deployed source dependencies without releasing them as collectors."""
     if not (name.startswith('src/') and name.endswith('.rs')) and name not in {
@@ -1040,9 +1050,13 @@ def deploy_collectors(args,state):
                 raise ValueError('The retained toolkit contains a deferred app template.')
         elif deferred:
             raise ValueError('Deferring an app template requires a frozen collector toolkit.')
-        inputs=[]
+        inputs=[];retired_supplied_inputs=[]
         for name in changed:
             if not collector_input(name):continue
+            if name in deleted:
+                verify_retired_supplied_input(installed_root,name,frozen=retained is not None)
+                retired_supplied_inputs.append(name)
+                continue
             raw=subprocess.check_output(['git','-C',str(source),'show',candidate['revision']+':'+name])
             installed=installed_root/name
             sha=hashlib.sha256(raw).hexdigest()
@@ -1074,6 +1088,7 @@ def deploy_collectors(args,state):
         if retained is not None:receipt['retained_collectors']=retained
         if deferred:receipt['deferred_templates']=deferred
         if retired_assessments:receipt['retired_assessments']=retired_assessments
+        if retired_supplied_inputs:receipt['retired_supplied_inputs']=retired_supplied_inputs
         if deployed_runtime_inputs:
             receipt['coordinated_runtime']=dict(revision=runtime['revision'],batch=runtime['batch'],
                 unchanged_source_inputs=deployed_runtime_inputs)

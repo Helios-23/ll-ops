@@ -2,7 +2,7 @@
 
 Documentation root for the `ops` repo.
 
-The operator runbook includes coordinated app/runtime deployment and collector-only releases to enrolled Proof runners.
+The operator runbook includes coordinated app/runtime deployment and collector-only releases to enrolled Proof runners. Frozen collector delivery also verifies and records owner-archived ASVS Python test inputs without reading deleted Git blobs.
 
 It also documents control-scoped QA issuer policy repairs through the same coordinator, with separate plans for offline-session expiration, response types and client consent.
 

@@ -327,6 +327,17 @@ class CoordinatorTests(unittest.TestCase):
                      'apps/proof_spa/static/project-workflow.js', 'apps/ucal/application.py'):
             self.assertFalse(c.collector_input(path), path)
 
+    def test_archived_asvs_python_inputs_require_frozen_absence(self):
+        name='tests/check/ASVSL2/test_asvs_11_1_1_to_11_3_1.py'
+        c.verify_retired_supplied_input(self.root,name,frozen=True)
+        with self.assertRaises(ValueError):c.verify_retired_supplied_input(self.root,name,frozen=False)
+        with self.assertRaises(ValueError):
+            c.verify_retired_supplied_input(self.root,'scripts/security_assurance/runner.py',frozen=True)
+        path=self.root/name;path.parent.mkdir(parents=True);path.write_text('archived source')
+        with self.assertRaisesRegex(ValueError,'remains'):c.verify_retired_supplied_input(self.root,name,frozen=True)
+        path.unlink();path.symlink_to(self.root/'missing-input')
+        with self.assertRaisesRegex(ValueError,'remains'):c.verify_retired_supplied_input(self.root,name,frozen=True)
+
     def test_runtime_handoff_requires_exact_deployed_regular_files(self):
         paths = ('data/framework/auth/idle-session.js', 'scripts/build_native.sh',
                  'scripts/check.sh', 'vendor/oxiwhisper/src/attention.rs',
