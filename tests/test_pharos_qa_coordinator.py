@@ -23,6 +23,8 @@ spec.loader.exec_module(gate)
 class CoordinatorTests(unittest.TestCase):
     def test_failed_issuer_policy_does_not_select_audit_provider_or_another_scope(self):
         revision='a'*40
+        self.state.mkdir(exist_ok=True)
+        c.write(self.state/'deployed-keycloak.json',dict(status='verified',provider_sha256='b'*64))
         args=SimpleNamespace(apply=None,provider=None,validation=None,issuer_policy='V10.4.8')
         with patch.object(c,'clean'),patch.object(c,'current',return_value=revision),\
              patch.object(c,'git',side_effect=lambda root,*args: 'main' if args==('branch','--show-current') else revision),\
@@ -33,6 +35,7 @@ class CoordinatorTests(unittest.TestCase):
                 variables=json.loads(execute.call_args.args[0][-1])
                 self.assertEqual(variables['keycloak_qa_failed_policy_control'],control)
                 self.assertTrue(variables['keycloak_qa_failed_policy_only'])
+                self.assertEqual(variables['keycloak_qa_failed_policy_provider'],'b'*64)
                 self.assertFalse(variables['keycloak_qa_audit_only'])
                 self.assertFalse(variables['keycloak_qa_signing_only'])
                 self.assertFalse(variables['keycloak_qa_service_clients_only'])

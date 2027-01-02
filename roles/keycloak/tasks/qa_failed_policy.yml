@@ -20,7 +20,7 @@
       - not qa_failed_policy_provider.stat.islnk | default(false)
       - qa_failed_policy_provider.stat.uid == 0
       - qa_failed_policy_provider.stat.mode == '0444'
-      - qa_failed_policy_provider.stat.checksum == keycloak_qa_provider_digest
+      - qa_failed_policy_provider.stat.checksum == keycloak_qa_failed_policy_provider
 
 - name: Require the running issuer to retain that exact provider
   ansible.builtin.command:

@@ -484,6 +484,11 @@ def deploy_keycloak(args, state):
         variables = {'keycloak_qa_audit_only': not scoped,
                      'keycloak_qa_signing_only':signing_only,'keycloak_qa_service_clients_only':service_only,
                      'keycloak_qa_failed_policy_only':bool(policy),'keycloak_qa_failed_policy_control':policy or ''}
+        if policy:
+            deployed=read(state/'deployed-keycloak.json',{})
+            if deployed.get('status')!='verified' or not re.fullmatch(r'[a-f0-9]{64}',str(deployed.get('provider_sha256',''))):
+                raise ValueError('Issuer policy changes require the retained validated provider identity.')
+            variables['keycloak_qa_failed_policy_provider']=deployed['provider_sha256']
         if getattr(args, 'provider', None):
             variables.update(keycloak_release(ops, revision, args))
         elif getattr(args, 'validation', None):
