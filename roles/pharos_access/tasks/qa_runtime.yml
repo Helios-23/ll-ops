@@ -106,12 +106,7 @@
       retries: 10
       delay: 1
     - name: Publish the matching verified TLS upstream after Access is ready
-      ansible.builtin.template:
-        src: nginx.conf.j2
-        dest: /etc/nginx/sites-enabled/access.llight.io.conf
-        owner: root
-        group: root
-        mode: '0644'
+      ansible.builtin.include_tasks: render_site.yml
       vars:
         pharos_access_tls: true
       when: pharos_qa_access_phase == 'activate' and qa_access_release.tls13 | default(false) | bool

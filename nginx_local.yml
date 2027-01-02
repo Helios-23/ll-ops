@@ -1,0 +1,16 @@
+- name: Provision the local Nginx container from shared Ops policy
+  hosts: nginx_local
+  gather_facts: false
+  become: false
+  vars:
+    nginx_local_apply: false
+    nginx_local_tls_directory: ''
+  tags: nginx_local
+  tasks:
+    - name: Describe the local configuration plan
+      ansible.builtin.debug:
+        msg: Shared Access Nginx template, TLS 1.3 and verified upstreams; local certificate material only; named volumes retain configuration.
+    - name: Apply only inside the explicitly requested local container
+      ansible.builtin.include_role:
+        name: nginx_local
+      when: nginx_local_apply | bool and not ansible_check_mode

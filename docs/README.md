@@ -13,6 +13,8 @@ It also documents control-scoped QA issuer policy repairs through the same coord
 
 OIDC discovery follows the enabled realm-wide response-type policy. The provider release gate preserves issuer audit components and validates the supplied response-type assertion with an owned authenticated code flow before deployment.
 
+The local Nginx Docker profile uses the shared Ops Access rendering task and template. Ansible reapplies that policy at startup; named volumes retain configuration, certificates, trust and logs. See the TLS transport section of the operator runbook.
+
 ## Core operator docs
 
 - [OPERATOR_RUNBOOK.md](OPERATOR_RUNBOOK.md): top-level operating workflow, shared Proof QA deployment queue and active-assessment holds, standard E2-medium/40 GiB provisioning profile, Proof operator credential provisioning and private local copies, dedicated auth Nginx tenant and Proof same-domain sign-in gateway, Spaceship DNS, Keycloak Compose service and isolated HTTPS subscription service with sandbox payments and real SMTP on the shared QA host

@@ -11,14 +11,8 @@
 
 - name: Publish only the access tenant with configuration rollback
   block:
-    - name: Render the dedicated access tenant
-      ansible.builtin.template:
-        src: nginx.conf.j2
-        dest: /etc/nginx/sites-enabled/access.llight.io.conf
-        owner: root
-        group: root
-        mode: "0644"
-      register: pharos_access_site
+    - name: Render the shared managed Access tenant
+      ansible.builtin.include_tasks: render_site.yml
     - name: Require valid complete Nginx configuration before reload
       ansible.builtin.command:
         argv: [nginx, -t]

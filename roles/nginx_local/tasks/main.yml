@@ -1,0 +1,64 @@
+- name: Confine provisioning to the local container and owned gate input
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname == 'localhost'
+      - ansible_connection == 'local'
+      - lookup('env', 'PHAROS_NGINX_LOCAL_CONTAINER') == '1'
+      - nginx_local_tls_directory == '' or nginx_local_tls_directory is match('^/tmp/proxy-tls13-[A-Za-z0-9_-]+$')
+
+- name: Create certificate custody at the same paths used by QA
+  ansible.builtin.file:
+    path: /etc/letsencrypt/live/access.llight.io
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Install only the local gate server certificate and private key
+  ansible.builtin.copy:
+    src: "{{ nginx_local_tls_directory }}/{{ item.source }}"
+    dest: "/etc/letsencrypt/live/access.llight.io/{{ item.destination }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {source: server.crt, destination: fullchain.pem, mode: '0644'}
+    - {source: server.key, destination: privkey.pem, mode: '0600'}
+  no_log: true
+  when: nginx_local_tls_directory | length > 0
+
+- name: Install the owned local authority without changing the proxy trust directive
+  ansible.builtin.copy:
+    src: "{{ nginx_local_tls_directory }}/trusted.crt"
+    dest: /usr/local/share/ca-certificates/pharos-nginx-local.crt
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0644'
+  register: nginx_local_authority
+  when: nginx_local_tls_directory | length > 0
+
+- name: Refresh the standard certificate store when its local authority changes
+  ansible.builtin.command:
+    argv: [update-ca-certificates]
+  when: nginx_local_authority.changed | default(false)
+  changed_when: true
+
+- name: Remove the package sample site from this owned local container
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+
+- name: Use the same renderer and template as coordinated QA Access deployments
+  ansible.builtin.include_role:
+    name: pharos_access
+    tasks_from: render_site.yml
+  vars:
+    pharos_access_tls: true
+    pharos_access_hostname: access.llight.io
+
+- name: Admit the complete managed Nginx configuration
+  ansible.builtin.command:
+    argv: [nginx, -t]
+  changed_when: false
