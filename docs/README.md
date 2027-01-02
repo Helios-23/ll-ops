@@ -1,5 +1,8 @@
 # Ops Docs
 
+Collector promotion now imports the freshly frozen assessment engine before publishing its release pointer. After a failed reload, `recover-collectors --runner-state <state> --reason <reason>` restores only the last checksum-verified frozen collector receipt, preserving enrollment, signing keys and app/runtime artifacts. Restart the existing enrolled runner with its saved configuration after recovery.
+
+
 Documentation root for the `ops` repo.
 
 The operator runbook includes coordinated app/runtime deployment and collector-only releases to enrolled Proof runners. Frozen collector delivery also verifies and records owner-archived ASVS Python test inputs without reading deleted Git blobs.

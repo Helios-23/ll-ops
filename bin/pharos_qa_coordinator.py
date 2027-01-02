@@ -976,6 +976,46 @@ def retained_runtime_input(source, runtime_revision, revision, name):
             and deployed == git(source, 'ls-tree', revision, '--', name))
 
 
+def collector_startup_check(root):
+    """Load the actual frozen assessment engine before changing the enrolled release pointer."""
+    source=Path(root)/'scripts/security_assurance'
+    subprocess.run([sys.executable,'-c','import sys;sys.dont_write_bytecode=True;'
+        +f'sys.path.insert(0,{str(source)!r});import review_worker'],
+        cwd=root,capture_output=True,timeout=45,check=True)
+
+
+def recover_collectors(args,state):
+    """Restore only the last verified frozen collector receipt after an unsuccessful reload."""
+    with locked(state):
+        require_unheld(state)
+        if read(state/'active.json'):
+            raise ValueError('An active QA deployment must finish before collector recovery.')
+        previous=read(state/'deployed-collectors.json')
+        runner=runner_input_path(Path(args.runner_state).resolve(strict=True)/'asvs-qa-runtime-inputs.json').parent
+        if (not previous or previous.get('status')!='deployed' or previous.get('validation_status')!='pass'
+                or previous.get('runner_state')!=str(runner)):
+            raise ValueError('Collector recovery requires the exact runner and its last verified release.')
+        retained=previous.get('retained_collectors',{});root=Path(retained.get('toolkit',''))
+        if (not root.is_relative_to(runner/'collector-toolkits') or root.resolve(strict=True)!=root
+                or digest(root/'COLLECTOR-INPUTS.json')!=retained.get('manifest_sha256')):
+            raise ValueError('The retained collector recovery input has another custody or identity.')
+        manifest=read(root/'COLLECTOR-INPUTS.json')
+        if (manifest.get('revision'),manifest.get('origin'))!=(previous['revision'],previous['runner_repo']):
+            raise ValueError('The retained collector recovery input identifies another release.')
+        for row in previous['inputs']:
+            if not collector_input(row['path']) or digest(root/row['path'])!=row['sha256']:
+                raise ValueError('A retained collector recovery input changed.')
+        for result in (runner/'jobs').glob('*/results/*.json'):
+            if read(result,{}).get('status') in {'running','queued'}:
+                raise ValueError('Wait for the enrolled assessment before restoring collector code.')
+        collector_startup_check(root)
+        write(runner/'collector-release.json',previous)
+        record=dict(recovery_of=previous['batch'],revision=previous['revision'],reason=args.reason,
+            runner_state=str(runner),restored_at=time.time(),server_artifacts_replaced=False)
+        write(state/('collector-recovery-'+secrets.token_hex(12)+'.json'),record)
+        return dict(record,status='restored')
+
+
 def deploy_collectors(args,state):
     """Release exact committed collector inputs to an idle enrolled runner through the shared deployment lane."""
     with locked(state):
@@ -1050,6 +1090,7 @@ def deploy_collectors(args,state):
                 raise ValueError('The retained toolkit contains a deferred app template.')
         elif deferred:
             raise ValueError('Deferring an app template requires a frozen collector toolkit.')
+        collector_startup_check(installed_root)
         inputs=[];retired_supplied_inputs=[]
         for name in changed:
             if not collector_input(name):continue
@@ -1153,6 +1194,8 @@ def main():
     sub.add_argument('--batch',required=True);sub.add_argument('--vars',required=True)
     sub.add_argument('--ansible',default='ansible-playbook')
     sub.add_argument('--resume',action='store_true',help='Activate an already installed, checksum-matched retained binary without reinstalling it.')
+    sub=commands.add_parser('recover-collectors',help='Restore only the last verified frozen collector release after a failed reload.')
+    sub.add_argument('--runner-state',required=True);sub.add_argument('--reason',required=True)
     sub=commands.add_parser('deploy-collectors')
     sub.add_argument('--defer-template', action='append', default=[],
                      help='Keep an individual pending non-Proof HTML template outside the frozen collector toolkit.')

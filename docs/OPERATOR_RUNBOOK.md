@@ -658,6 +658,9 @@ Nginx sampling includes a trailing-minute request count from readable, timestamp
 
 ## Consolidated Proof QA deployments
 
+Collector promotion now imports the freshly frozen assessment engine before publishing its release pointer. After a failed reload, `recover-collectors --runner-state <state> --reason <reason>` restores only the last checksum-verified frozen collector receipt, preserving enrollment, signing keys and app/runtime artifacts. Restart the existing enrolled runner with its saved configuration after recovery.
+
+
 When the owner replaces the supplied ASVS test set, collector delivery verifies that each deleted `tests/check/ASVSL2/test_asvs_*.py` path is absent from the frozen toolkit. It records those retired input paths without reading deleted Git blobs. A retained file, dangling symlink or legacy unfrozen delivery stops the handoff. This retires assessment inputs only; it does not delete app/runtime files or alter signed results.
 
 For the existing QA issuer, `pharos_qa_coordinator.py deploy-keycloak --issuer-policy V10.4.8` plans only absolute offline-session enforcement, preserving its existing positive lifetime. The same option accepts `V10.6.1` for the already-declared response-type profile and binding, or `V10.7.1` for the registered Pharos client consent flag. Apply the printed SHA-256 with the same control and `--apply <sha256>`. Each operation checks the unchanged installed provider, rejects a stale plan, writes only that control's policy and reads it back. These modes do not run issuer audit remediation or replace/restart services; provider, signing and service-client modes cannot be combined with them.

@@ -184,6 +184,9 @@ Proof sessions use the owning app configuration `idle_timeout` as a whole number
 
 ### Shared Proof QA deployment coordinator
 
+Collector promotion now imports the freshly frozen assessment engine before publishing its release pointer. After a failed reload, `recover-collectors --runner-state <state> --reason <reason>` restores only the last checksum-verified frozen collector receipt, preserving enrollment, signing keys and app/runtime artifacts. Restart the existing enrolled runner with its saved configuration after recovery.
+
+
 Collector releases support owner-archived ASVS Python inputs by verifying their absence in the frozen toolkit and retaining the deleted-path receipt. Runtime/app deletion and unfrozen input retirement remain outside this lane.
 
 Proof app and hostname deployment preserve the existing IAM authorization namespace independently of the browser callback host. QA retains its original custody origin through `pharos_app_deploy_proof_iam_authority_origin`, while `application_hosts` routes the actual callback to the isolated app hostname.

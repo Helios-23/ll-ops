@@ -327,6 +327,32 @@ class CoordinatorTests(unittest.TestCase):
                      'apps/proof_spa/static/project-workflow.js', 'apps/ucal/application.py'):
             self.assertFalse(c.collector_input(path), path)
 
+    def test_frozen_collector_startup_fails_before_a_broken_engine_can_be_released(self):
+        source=self.root/'scripts/security_assurance';source.mkdir(parents=True)
+        engine=source/'review_worker.py';engine.write_text('import pathlib\n')
+        c.collector_startup_check(self.root)
+        engine.write_text('raise RuntimeError("required input missing")\n')
+        with self.assertRaises(subprocess.CalledProcessError):c.collector_startup_check(self.root)
+
+    def test_collector_recovery_uses_only_verified_retained_bytes(self):
+        runner=self.root.resolve()/'runner/state';runner.mkdir(parents=True)
+        root=runner/'collector-toolkits'/('a'*64);root.mkdir(parents=True)
+        source=root/'tests/check/saved.py';source.parent.mkdir(parents=True);source.write_text('checked source')
+        manifest=root/'COLLECTOR-INPUTS.json';c.write(manifest,dict(revision='a'*40,origin=str(self.repo)))
+        previous=dict(status='deployed',validation_status='pass',revision='a'*40,batch='1'*24,
+            runner_repo=str(self.repo),runner_state=str(runner),
+            retained_collectors=dict(toolkit=str(root),manifest_sha256=c.digest(manifest)),
+            inputs=[dict(path='tests/check/saved.py',sha256=c.digest(source))])
+        self.state.mkdir(exist_ok=True)
+        c.write(self.state/'deployed-collectors.json',previous)
+        args=SimpleNamespace(runner_state=str(runner),reason='recover failed collector startup')
+        with patch.object(c,'runner_input_path',return_value=runner/'asvs-qa-runtime-inputs.json'), \
+             patch.object(c,'collector_startup_check'):
+            self.assertEqual(c.recover_collectors(args,self.state)['revision'],'a'*40)
+            self.assertEqual(c.read(runner/'collector-release.json'),previous)
+            source.write_text('changed source')
+            with self.assertRaisesRegex(ValueError,'changed'):c.recover_collectors(args,self.state)
+
     def test_archived_asvs_python_inputs_require_frozen_absence(self):
         name='tests/check/ASVSL2/test_asvs_11_1_1_to_11_3_1.py'
         c.verify_retired_supplied_input(self.root,name,frozen=True)
